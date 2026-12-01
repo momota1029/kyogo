@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap, BTreeSet}, env, fs, io::Read, path::Path, process::ExitCode};
+use std::{collections::{BTreeMap, BTreeSet}, env, fs, io::{self, Read, Write}, path::Path, process::ExitCode};
 
 use kyogo::{Error, MAX_RECORD_BYTES, ObjectId, Store};
 use kyogo::migration::{self, V3State};
@@ -43,6 +43,8 @@ enum CliError {
     Json { path: String, source: serde_json::Error },
     #[error(transparent)]
     Output(#[from] serde_json::Error),
+    #[error("stdout: {0}")]
+    Write(#[source] io::Error),
     #[error(transparent)]
     Store(#[from] Error),
     #[error(transparent)]
@@ -72,10 +74,10 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            let _ = writeln!(io::stderr().lock(), "{error}");
             ExitCode::from(match &error {
                 CliError::Usage | CliError::NoModelRequest | CliError::Json { .. } => 2,
-                CliError::Read { .. } | CliError::Output(_) => 5,
+                CliError::Read { .. } | CliError::Output(_) | CliError::Write(_) => 5,
                 CliError::Store(error) => exit_status(error),
                 CliError::Lean(error) => match error {
                     LeanError::Registration(_) => 2,
@@ -96,10 +98,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
     let store = Store::new(root);
     let domain = Correspondence::new(&store);
     match args {
-        [cmd] if cmd == "--help" || cmd == "-h" => {
-            println!("{USAGE}");
-            Ok(())
-        }
+        [cmd] if cmd == "--help" || cmd == "-h" => write_line(USAGE),
         [cmd, file, operation, expected @ ..] if cmd == "revise" && expected.len() <= 1 => {
             let revision: GroupRevision = load(file)?;
             output(&domain.revise(operation, &heads(expected)?, &revision)?)
@@ -173,8 +172,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
             if mode == "--plan" {
                 output(&plan)
             } else if let ReviewPlan::Request { request } = plan {
-                println!("{}", serde_json::to_string(&request)?);
-                Ok(())
+                write_line(&serde_json::to_string(&request)?)
             } else {
                 Err(CliError::NoModelRequest)
             }
@@ -253,8 +251,11 @@ fn heads(args: &[String]) -> Result<BTreeSet<ObjectId>, CliError> {
 }
 
 fn output<T: Serialize>(value: &T) -> Result<(), CliError> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
+    write_line(&serde_json::to_string_pretty(value)?)
+}
+
+fn write_line(text: &str) -> Result<(), CliError> {
+    writeln!(io::stdout().lock(), "{text}").map_err(CliError::Write)
 }
 
 fn exit_status(error: &Error) -> u8 {
@@ -264,5 +265,25 @@ fn exit_status(error: &Error) -> u8 {
         Error::Unsupported { .. } | Error::SchemaRequired(_) => 4,
         Error::Io { .. } | Error::AddressConflict(_) => 5,
         _ => 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_input_counts_utf8_and_crlf_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("日本語.json");
+        let json = "\"λ😀\"\r\n";
+        fs::write(&path, json).unwrap();
+        let path = path.to_str().unwrap();
+
+        assert_eq!(load_bounded::<String>(path, json.len()).unwrap(), "λ😀");
+        assert!(matches!(
+            load_bounded::<String>(path, json.len() - 1),
+            Err(CliError::Store(Error::InvalidSchema(_)))
+        ));
     }
 }
