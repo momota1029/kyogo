@@ -6,6 +6,10 @@ use std::{
 };
 
 use kyogo::{Blob, Body, BodyKind, Error, Event, EventKind, ObjectId, Record, Store, StoreLimits};
+use kyogo::migration::{import_v3, read_v3};
+
+#[path = "support/migration.rs"]
+mod migration_fixture;
 
 fn git_output(repo: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -340,4 +344,193 @@ fn git_union_above_the_default_limit_remains_readable_and_resolvable() {
     let verified = Store::new(&left).verify_with_limits(expanded).unwrap();
     assert_eq!(verified.heads("group"), [resolution_id].into());
     assert_eq!(verified.objects().len(), expanded.max_records);
+}
+
+fn install_frozen_records(repo: &Path) {
+    use sha2::{Digest, Sha256};
+
+    for (version, records) in [
+        ("v1", [
+            include_bytes!("fixtures/experimental-v1/blob.kyo").as_slice(),
+            include_bytes!("fixtures/experimental-v1/body.kyo").as_slice(),
+            include_bytes!("fixtures/experimental-v1/event.kyo").as_slice(),
+        ]),
+        ("v2", [
+            include_bytes!("fixtures/experimental-v2/blob.kyo").as_slice(),
+            include_bytes!("fixtures/experimental-v2/body.kyo").as_slice(),
+            include_bytes!("fixtures/experimental-v2/event.kyo").as_slice(),
+        ]),
+    ] {
+        for bytes in records {
+            let id = format!("{:x}", Sha256::digest(bytes));
+            let path = repo.join(format!(".kyogo/objects/{version}/{}/{}.kyo", &id[..2], &id[2..]));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+    }
+}
+
+fn assert_frozen_reader(repo: &Path, mixed: bool) {
+    let Some(probe) = std::env::var_os("KYOGO_FROZEN_READER") else {
+        assert!(std::env::var_os("KYOGO_REQUIRE_FROZEN_READER").is_none(),
+            "build the e4e8349 probe and set KYOGO_FROZEN_READER");
+        return;
+    };
+    for action in ["verify", "read", "blob", "commit"] {
+        let output = Command::new(&probe).arg(repo).arg(action).output().unwrap();
+        if mixed {
+            assert_eq!(output.status.code(), Some(4), "{action}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("v3"), "{output:?}");
+        } else {
+            assert!(output.status.success(), "{action}: {output:?}");
+            if action == "verify" {
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(),
+                    "93b8b2fa4f94a9f5b0d51ab44ab18a3c4844403bb506281f98f95fd617230827");
+            }
+        }
+    }
+}
+
+fn assert_preimport_cli(repo: &Path) {
+    let Some(cli) = std::env::var_os("KYOGO_PREIMPORT_CLI") else {
+        assert!(std::env::var_os("KYOGO_REQUIRE_FROZEN_READER").is_none(),
+            "build the bdfa434 CLI and set KYOGO_PREIMPORT_CLI");
+        return;
+    };
+    let physical = Command::new(&cli).arg("--root").arg(repo).arg("verify").output().unwrap();
+    assert!(physical.status.success(), "{physical:?}");
+    let semantic = Command::new(&cli).arg("--root").arg(repo)
+        .args(["verify", "--domain"]).output().unwrap();
+    assert_eq!(semantic.status.code(), Some(2), "{semantic:?}");
+    assert!(String::from_utf8_lossy(&semantic.stderr).contains("TrackingBase"), "{semantic:?}");
+}
+
+fn schema_object_path(id: ObjectId) -> String {
+    let id = id.to_string();
+    format!(".kyogo/objects/v3/{}/{}.kyo", &id[..2], &id[2..])
+}
+
+fn stage_store(repo: &Path) {
+    git(repo, &["add", "--", ".kyogo/.gitattributes", ".kyogo/objects"]);
+}
+
+fn copy_index(repo: &Path, destination: &Path) {
+    let prefix = format!("--prefix={}/", destination.display());
+    git(repo, &["checkout-index", "--all", &prefix]);
+}
+
+#[test]
+fn migrated_states_survive_git_merge_rebase_and_a_fresh_checkout() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    git(root, &["init", "--initial-branch=main"]);
+    git(root, &["config", "core.autocrlf", "true"]);
+    install_frozen_records(root);
+    assert_frozen_reader(root, false);
+    let store = Store::new(root);
+    let (clean, left) = migration_fixture::states(root, "left-side value");
+    let (_, right) = migration_fixture::states(root, "right-side value");
+    assert_ne!(left.patch, right.patch);
+
+    let initial = import_v3(&store, "synthetic", "migrate-base", &BTreeSet::new(), &clean).unwrap();
+    let before_old_attempt = store.verify().unwrap();
+    assert_frozen_reader(root, true);
+    assert_eq!(store.verify().unwrap().objects(), before_old_attempt.objects());
+
+    stage_store(root);
+    git(root, &["commit", "-m", "mixed generations"]);
+    git(root, &["branch", "alternate"]);
+
+    let left_id = import_v3(&store, "synthetic", "migrate-left", &[initial].into(), &left).unwrap();
+    git(root, &["add", "--", &schema_object_path(left_id)]);
+    let partial = tempfile::tempdir().unwrap();
+    copy_index(root, partial.path());
+    let partial_store = Store::new(partial.path());
+    let inventory = store.verify().unwrap();
+    let left_event = &inventory.events()[&left_id];
+    assert!(matches!(partial_store.verify(), Err(Error::MissingObject(id)) if left_event.bodies.contains(&id)));
+
+    stage_store(root);
+    let complete = tempfile::tempdir().unwrap();
+    copy_index(root, complete.path());
+    assert_eq!(read_v3(&Store::new(complete.path()), left_id).unwrap(), left);
+    git(root, &["commit", "-m", "left pending changes"]);
+    let left_commit = git(root, &["rev-parse", "HEAD"]);
+
+    git(root, &["switch", "alternate"]);
+    let right_id = import_v3(&store, "synthetic", "migrate-right", &[initial].into(), &right).unwrap();
+    stage_store(root);
+    git(root, &["commit", "-m", "right pending changes"]);
+    let right_commit = git(root, &["rev-parse", "HEAD"]);
+
+    git(root, &["switch", "main"]);
+    git(root, &["merge", "--no-ff", "--no-edit", "alternate"]);
+    let merge_tree = git(root, &["rev-parse", "HEAD^{tree}"]);
+    let check_mixed_history = |store: &Store| {
+        let inventory = store.verify().unwrap();
+        assert_eq!(inventory.heads("migration/tojihimo/synthetic"), [left_id, right_id].into());
+        assert_eq!(*inventory.heads("synthetic-group").first().unwrap(),
+            "93b8b2fa4f94a9f5b0d51ab44ab18a3c4844403bb506281f98f95fd617230827".parse().unwrap());
+        assert_eq!(read_v3(store, initial).unwrap(), clean);
+        assert_eq!(read_v3(store, left_id).unwrap(), left);
+        assert_eq!(read_v3(store, right_id).unwrap(), right);
+        inventory.objects().clone()
+    };
+    let merged = check_mixed_history(&store);
+
+    git(root, &["switch", "alternate"]);
+    git(root, &["rebase", left_commit.trim()]);
+    assert_ne!(git(root, &["rev-parse", "HEAD"]), right_commit);
+    assert_eq!(git(root, &["rev-parse", "HEAD^{tree}"]), merge_tree);
+    assert_eq!(check_mixed_history(&store), merged);
+
+    let clone = tempfile::tempdir().unwrap();
+    git(root, &["clone", "--no-local", "--no-checkout", ".", clone.path().to_str().unwrap()]);
+    git(clone.path(), &["config", "core.autocrlf", "true"]);
+    git(clone.path(), &["checkout", "alternate"]);
+    let clone_store = Store::new(clone.path());
+    assert_eq!(check_mixed_history(&clone_store), merged);
+    assert_frozen_reader(clone.path(), true);
+    assert_preimport_cli(clone.path());
+    assert_eq!(clone_store.verify().unwrap().objects(), &merged);
+
+    let paths = git(clone.path(), &["ls-files", "--", ".kyogo"]);
+    assert!(!paths.contains(".work"));
+    for path in paths.lines() {
+        assert_eq!(fs::read(root.join(path)).unwrap(), fs::read(clone.path().join(path)).unwrap(), "{path}");
+    }
+    let checked_path = schema_object_path(left_id);
+    let attrs = git(clone.path(), &["check-attr", "text", "ident", "filter", "working-tree-encoding", "--", &checked_path]);
+    assert!(attrs.contains("text: unset"), "{attrs}");
+    assert!(attrs.contains("ident: unset"), "{attrs}");
+    assert!(attrs.contains("filter: unspecified"), "{attrs}");
+    assert!(attrs.contains("working-tree-encoding: unspecified"), "{attrs}");
+
+    // An overriding local Git attribute is invisible to physical verification
+    // until Git actually rewrites a file. Recover by restoring the checkout.
+    let override_path = clone.path().join(".git/info/attributes");
+    fs::write(&override_path, format!("{checked_path} text eol=crlf\n")).unwrap();
+    assert_eq!(clone_store.verify().unwrap().objects(), &merged);
+    let attrs = git(clone.path(), &["check-attr", "eol", "--", &checked_path]);
+    assert!(attrs.contains("eol: crlf"), "{attrs}");
+    let converted = tempfile::tempdir().unwrap();
+    copy_index(clone.path(), converted.path());
+    let converted_bytes = fs::read(converted.path().join(&checked_path)).unwrap();
+    assert!(converted_bytes.windows(2).any(|pair| pair == b"\r\n"));
+    assert!(Store::new(converted.path()).verify().is_err());
+    fs::remove_file(&override_path).unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    copy_index(clone.path(), restored.path());
+    assert_eq!(check_mixed_history(&Store::new(restored.path())), merged);
+
+    assert!(matches!(import_v3(&clone_store, "synthetic", "migrate-stale", &[left_id].into(), &left),
+        Err(Error::StaleParents { .. })));
+    let both = [left_id, right_id].into();
+    let resolved = import_v3(&clone_store, "synthetic", "migrate-resolve", &both, &left).unwrap();
+    assert_eq!(clone_store.verify().unwrap().heads("migration/tojihimo/synthetic"), [resolved].into());
+    assert_eq!(read_v3(&clone_store, resolved).unwrap(), left);
+    assert_eq!(import_v3(&clone_store, "synthetic", "migrate-resolve", &both, &left).unwrap(), resolved);
+    let verification = Command::new(env!("CARGO_BIN_EXE_kyogo"))
+        .arg("--root").arg(clone.path()).args(["verify", "--domain"]).output().unwrap();
+    assert!(verification.status.success(), "{verification:?}");
 }

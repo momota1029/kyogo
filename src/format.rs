@@ -368,7 +368,12 @@ mod tests {
             decode(ObjectId::digest(b"different"), bytes),
             Err(Error::Invalid(_))
         ));
-        let too_long = Record::Blob(Blob("a".repeat(MAX_RECORD_BYTES)));
+        let max_text_bytes = MAX_RECORD_BYTES - b"k1\tb\n".len();
+        let exactly = Record::Blob(Blob("a".repeat(max_text_bytes)));
+        let encoded = encode(&exactly).unwrap();
+        assert_eq!(encoded.bytes.len(), MAX_RECORD_BYTES);
+        assert_eq!(decode(encoded.id, &encoded.bytes).unwrap(), exactly);
+        let too_long = Record::Blob(Blob("a".repeat(max_text_bytes + 1)));
         assert!(matches!(too_long.id(), Err(Error::Invalid(_))));
     }
 }
