@@ -222,7 +222,7 @@ impl Store {
         self
     }
 
-    /// Returns the current writer's location for this address.
+    /// Returns the raw writer's location for this address, in `objects/v1`.
     pub fn object_path(&self, id: ObjectId) -> PathBuf {
         path_in_generation(&self.version_path(Generation::WRITE), id)
     }

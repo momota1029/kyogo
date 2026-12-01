@@ -135,6 +135,9 @@ fn confirmation_rechecks_shared_heads_and_remains_idempotent() {
     table.operation_id = "symbols-2".into();
     table.parents = [symbols].into();
     let moved = store.commit(&table, &[]).unwrap();
+    let status = domain.status("bounds", &review.input, &review.context).unwrap();
+    assert_eq!(status.kind, StatusKind::Unknown);
+    assert!(matches!(status.heads[&receipt].diff.unknown_members["ja"], UnknownReason::ReviewInputsChanged));
     let count = store.verify().unwrap().objects().len();
     assert!(matches!(
         domain.confirm("bounds", "stale", &next_basis, &review.input, &review.context, &evidence),
@@ -171,6 +174,8 @@ fn logically_equivalent_json_replays_to_the_same_addresses() {
         histories.push(domain.replay().unwrap());
     }
     assert_eq!(receipts[0], receipts[1]);
+    assert_eq!(receipts[0].0.to_string(), "366773613172ec180a140b4288bcfd89fded399a94f86da3fcda2a7c8bfe55a8");
+    assert_eq!(receipts[0].1.to_string(), "76c73e368ddd45d2a9ca781e7d291b8a2bd584b87a25548bdd08e76918154ed9");
     assert_eq!(histories[0], histories[1]);
     assert_eq!(stores[0].verify().unwrap().objects(), stores[1].verify().unwrap().objects());
 }
@@ -224,11 +229,72 @@ fn git_union_keeps_same_group_conflicts_and_other_group_heads_independent() {
         domain.revise("stale-revise", &[right].into(), &revision),
         Err(Error::StaleParents { actual, .. }) if actual == heads
     ));
-    let resolved = domain.resolve("bounds", "resolve-main", &heads, right).unwrap();
+    let resolved = json_output(cli(root, &[
+        "resolve", "bounds", "resolve-main", &right.to_string(), &left.to_string(), &right.to_string(),
+    ]));
     assert_eq!(domain.heads("bounds").unwrap(), [resolved].into());
     assert_eq!(domain.heads("other").unwrap(), [independent].into());
     assert_eq!(domain.replay().unwrap()[&resolved].revision, updated);
     assert_eq!(domain.status("bounds", &review.input, &review.context).unwrap().kind, StatusKind::Unconfirmed);
     assert_eq!(domain.resolve("bounds", "resolve-main", &heads, right).unwrap(), resolved);
     assert!(domain.replay().unwrap()[&left].confirmation.is_some());
+}
+
+fn cli(root: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_kyogo")).arg("--root").arg(root).args(args).output().unwrap()
+}
+
+fn json_output<T: serde::de::DeserializeOwned>(output: std::process::Output) -> T {
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn cli_and_library_agree_on_receipts_status_diff_and_snapshots() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/k02");
+    let revision_file = fixture.join("group.json");
+    let review_file = fixture.join("review.json");
+    let evidence_file = fixture.join("evidence.json");
+    let (revision, review, evidence) = crate::fixture();
+
+    let root = tempfile::tempdir().unwrap();
+    let initial: kyogo::ObjectId = json_output(cli(
+        root.path(), &["revise", revision_file.to_str().unwrap(), "register-main"],
+    ));
+    let store = Store::new(root.path());
+    let domain = Correspondence::new(&store);
+    assert_eq!(domain.replay().unwrap()[&initial].revision, revision);
+    let basis = cli(root.path(), &["prepare", "bounds", review_file.to_str().unwrap()]);
+    assert!(basis.status.success());
+    let basis_file = root.path().join("basis.json");
+    std::fs::write(&basis_file, basis.stdout).unwrap();
+    let receipt: kyogo::ObjectId = json_output(cli(root.path(), &[
+        "confirm", "bounds", "confirm-main", basis_file.to_str().unwrap(),
+        review_file.to_str().unwrap(), evidence_file.to_str().unwrap(),
+    ]));
+
+    let other = tempfile::tempdir().unwrap();
+    let other_store = Store::new(other.path());
+    let other_domain = Correspondence::new(&other_store);
+    assert_eq!(other_domain.revise("register-main", &BTreeSet::new(), &revision).unwrap(), initial);
+    let basis = other_domain.prepare("bounds", &review.input, &review.context).unwrap();
+    assert_eq!(
+        other_domain.confirm("bounds", "confirm-main", &basis, &review.input, &review.context, &evidence).unwrap(),
+        receipt
+    );
+
+    let status: kyogo::correspondence::GroupStatus = json_output(cli(
+        root.path(), &["status", "bounds", review_file.to_str().unwrap()],
+    ));
+    assert_eq!(status, domain.status("bounds", &review.input, &review.context).unwrap());
+    let diffs: std::collections::BTreeMap<kyogo::ObjectId, kyogo::correspondence::HeadDiff> =
+        json_output(cli(root.path(), &["diff", "bounds", review_file.to_str().unwrap()]));
+    assert_eq!(diffs[&receipt], status.heads[&receipt].diff);
+    let snapshot = status.heads[&receipt].head.confirmation.as_ref().unwrap().members["ja"];
+    let shown: serde_json::Value = json_output(cli(root.path(), &["snapshot", &snapshot.to_string()]));
+    assert_eq!(shown["raw"], domain.snapshot(snapshot).unwrap().1);
+    let verified: serde_json::Value = json_output(cli(root.path(), &["verify", "--domain"]));
+    assert_eq!(verified["group_events"], 2);
+    let stale = cli(root.path(), &["revise", revision_file.to_str().unwrap(), "again", &initial.to_string()]);
+    assert_eq!(stale.status.code(), Some(3));
 }

@@ -2,7 +2,7 @@ use std::{fmt::Write, str};
 
 use crate::{Blob, Body, BodyKind, Error, Event, EventKind, ObjectId, Record, Result};
 
-/// Experimental object directory and text format version used for new records.
+/// Experimental format version used for new raw records and shared blobs.
 pub const FORMAT_VERSION: u8 = Generation::WRITE as u8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

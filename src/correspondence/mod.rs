@@ -78,11 +78,15 @@ impl<'a> Correspondence<'a> {
         context.validate()?;
         let target = target(group)?;
         let history = History::read(self.store)?;
+        let mut context = context.clone();
+        for (target, heads) in &mut context.shared_heads {
+            *heads = history.inventory.heads(target);
+        }
         let mut heads = BTreeMap::new();
         let receipts = history.inventory.heads(&target);
         for receipt in receipts {
             let state = &history.states[&receipt];
-            let diff = status::diff(state, input, context)?;
+            let diff = status::diff(state, input, &context)?;
             heads.insert(receipt, HeadComparison { head: state.head.clone(), diff });
         }
         let kind = match heads.len() {

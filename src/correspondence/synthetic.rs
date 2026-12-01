@@ -84,19 +84,19 @@ pub(crate) struct Capture {
 
 impl Capture {
     pub fn new(group: &GroupRevision, input: &SyntheticInput) -> Result<Self> {
-        for side in group.sides.values() {
-            if let Some(artifact) = input.artifacts.get(&side.artifact)
-                && artifact.kind != side.kind
-            {
-                return Err(invalid(format!("adapter kind does not match {}", side.artifact)));
-            }
-        }
+        let incompatible: BTreeSet<_> = group.sides.values().filter_map(|side| {
+            let artifact = input.artifacts.get(&side.artifact)?;
+            (artifact.kind != side.kind).then_some(&side.artifact)
+        }).collect();
         let mut capture = Self {
             sources: BTreeMap::new(),
             observations: BTreeMap::new(),
             digest: ObjectId::digest(canonical_json(input)?.as_bytes()),
         };
         for (id, artifact) in &input.artifacts {
+            if incompatible.contains(id) {
+                continue;
+            }
             validate_id("artifact", id)?;
             let mut files = BTreeMap::new();
             for (path, text) in &artifact.files {
@@ -148,6 +148,14 @@ impl Capture {
                 capture.observations.insert(unit, observation);
             }
             capture.sources.insert(id.clone(), basis);
+        }
+        for (_, _, member) in group.members() {
+            if incompatible.contains(&member.unit.artifact) {
+                let diagnostic = format!("adapter kind does not match {}", member.unit.artifact);
+                capture.observations.insert(
+                    member.unit.clone(), Observation::Unknown(UnknownReason::Unsupported { diagnostic }),
+                );
+            }
         }
         Ok(capture)
     }

@@ -5,12 +5,11 @@ use serde_json::Value;
 
 use crate::{Blob, Body, BodyKind, Error, ObjectId, Record, Result, format::{self, Generation}};
 
-pub(crate) const VERSION: &str = "1";
-
 /// One versioned payload in the logical schema. Extra blob references are declared
 /// both in the payload and in the store envelope for physical reachability.
 pub(crate) trait Payload: Serialize + DeserializeOwned {
     const KIND: BodyKind;
+    const VERSION: &'static str = "1";
 
     fn blobs(&self) -> BTreeSet<ObjectId> {
         BTreeSet::new()
@@ -25,7 +24,7 @@ pub(crate) fn encode<T: Payload>(payload: &T) -> Result<(ObjectId, Body, Blob)> 
     let body = Body {
         kind: T::KIND,
         fields: [
-            ("schema".into(), VERSION.into()),
+            ("schema".into(), T::VERSION.into()),
             ("payload".into(), payload_id.to_string()),
         ].into(),
         blobs,
@@ -42,7 +41,7 @@ pub(crate) fn decode<T: Payload>(
         return Err(invalid(format!("expected {:?}, got {:?}", T::KIND, body.kind)));
     }
     let version = body.fields.get("schema").ok_or_else(|| invalid("missing schema version"))?;
-    if version != VERSION {
+    if version != T::VERSION {
         return Err(Error::unsupported("logical body schema", version));
     }
     if body.fields.len() != 2 {
@@ -159,7 +158,7 @@ mod tests {
         body.fields.insert("schema".into(), "99".into());
         assert!(matches!(decode::<Example>(&body, |_| unreachable!()),
             Err(Error::Unsupported { component: "logical body schema", .. })));
-        body.fields.insert("schema".into(), VERSION.into());
+        body.fields.insert("schema".into(), Example::VERSION.into());
         body.blobs.insert("00".repeat(32).parse().unwrap());
         assert!(matches!(decode::<Example>(&body, |_| Ok(blob)), Err(Error::InvalidSchema(_))));
         for json in [

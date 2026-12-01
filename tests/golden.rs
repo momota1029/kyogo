@@ -142,6 +142,12 @@ fn replays_frozen_mixed_generations_and_appends_to_the_same_history() {
     };
     assert_eq!(store.commit(&retry, &[]).unwrap(), later[2]);
 
+    let revision = serde_json::from_str(include_str!("fixtures/k02/group.json")).unwrap();
+    let correspondence = kyogo::correspondence::Correspondence::new(&store);
+    let group = correspondence.revise("register-bounds", &Default::default(), &revision).unwrap();
+    assert_eq!(correspondence.replay().unwrap()[&group].revision, revision);
+    assert_eq!(store.verify().unwrap().heads("synthetic-group"), [later[2]].into());
+
     let next = Event {
         operation_id: "synthetic-review-3".into(),
         parents: [later[2]].into(),

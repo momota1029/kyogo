@@ -88,19 +88,17 @@ pub(crate) fn diff(state: &State, input: &SyntheticInput, context: &ReviewContex
         if let Some(check) = snapshot.proof_check {
             diff.proof_checks.insert(id.clone(), check);
         }
+        let closure = capture.closure(&member.unit);
+        if let Err(unit) = &closure {
+            diff.unknown_members.insert(id.clone(), UnknownReason::Dependency { unit: unit.clone() });
+        }
         let Some(confirmation) = confirmation else {
             continue;
         };
         if state.snapshots[&member.unit].proof_fingerprint != snapshot.proof_fingerprint {
             diff.proof_changes.insert(id.clone());
         }
-        let units = match capture.closure(&member.unit) {
-            Ok(units) => units,
-            Err(unit) => {
-                diff.unknown_members.insert(id.clone(), UnknownReason::Dependency { unit });
-                continue;
-            }
-        };
+        let units = closure.unwrap_or_else(|_| [member.unit.clone()].into());
         let compared = units.iter().map(|unit| {
             let Observation::Found(current) = &capture.observations[unit] else { unreachable!() };
             (state.snapshots.get(unit), &current.snapshot)

@@ -249,3 +249,66 @@ fn ancestors<'a>(
     }
     seen
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CommitBatch, Error, correspondence::Correspondence, format::{self, Generation}};
+
+    fn revision() -> GroupRevision {
+        serde_json::from_str(include_str!("../../tests/fixtures/k02/group.json")).unwrap()
+    }
+
+    #[test]
+    fn physical_verification_is_distinct_and_unknown_schema_blocks_group_writes() {
+        let repo = tempfile::tempdir().unwrap();
+        let store = Store::new(repo.path());
+        let mut revision = revision();
+        let (_, mut body, blob) = schema::encode(&revision).unwrap();
+        body.fields.insert("schema".into(), "2".into());
+        let id = format::encode_for(&Record::Body(body.clone()), Generation::SCHEMA).unwrap().id;
+        let event = Event {
+            kind: EventKind::Update,
+            operation_id: "future-revision".into(),
+            target: "group/bounds".into(),
+            parents: Default::default(),
+            bodies: [id].into(),
+        };
+        store.commit_schema(&event, &CommitBatch {
+            bodies: &[body],
+            blobs: &[blob],
+            ..CommitBatch::default()
+        }).unwrap();
+        let physical = store.verify().unwrap();
+
+        revision.group_id = "other".into();
+        assert!(matches!(
+            Correspondence::new(&store).revise("register-other", &BTreeSet::new(), &revision),
+            Err(Error::Unsupported { component: "logical body schema", value }) if value == "2"
+        ));
+        assert_eq!(store.verify().unwrap().objects(), physical.objects());
+    }
+
+    #[test]
+    fn domain_replay_requires_the_right_body_kinds_for_the_event() {
+        let repo = tempfile::tempdir().unwrap();
+        let store = Store::new(repo.path());
+        let (revision_id, revision_body, revision_blob) = schema::encode(&revision()).unwrap();
+        let selected_head = "00".repeat(32).parse().unwrap();
+        let (resolution_id, resolution_body, resolution_blob) = schema::encode(&Resolution { selected_head }).unwrap();
+        let event = Event {
+            kind: EventKind::Update,
+            operation_id: "wrong-body-kind".into(),
+            target: "group/bounds".into(),
+            parents: Default::default(),
+            bodies: [revision_id, resolution_id].into(),
+        };
+        store.commit_schema(&event, &CommitBatch {
+            bodies: &[revision_body, resolution_body],
+            blobs: &[revision_blob, resolution_blob],
+            ..CommitBatch::default()
+        }).unwrap();
+        assert!(store.verify().is_ok());
+        assert!(matches!(Correspondence::new(&store).replay(), Err(Error::InvalidSchema(_))));
+    }
+}
