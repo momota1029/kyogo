@@ -331,6 +331,43 @@ mod tests {
     }
 
     #[test]
+    fn typed_replay_preserves_mutual_references_without_counting_snapshots_twice() {
+        use crate::correspondence::{SyntheticInput, SyntheticObservation};
+
+        #[derive(Deserialize)]
+        struct Review {
+            input: SyntheticInput,
+            context: ReviewContext,
+        }
+
+        let repo = tempfile::tempdir().unwrap();
+        let store = Store::new(repo.path());
+        let domain = Correspondence::new(&store);
+        let mut review: Review =
+            serde_json::from_str(include_str!("../../tests/fixtures/k02/review.json")).unwrap();
+        let other_paper = UnitKey { artifact: "paper-en".into(), unit: "bounds".into() };
+        let original = UnitKey { artifact: "paper-ja".into(), unit: "bounds".into() };
+        for (from, to) in [(&original, &other_paper), (&other_paper, &original)] {
+            let artifact = review.input.artifacts.get_mut(&from.artifact).unwrap();
+            let SyntheticObservation::Found(statement) = artifact.observations.get_mut(&from.unit).unwrap() else {
+                panic!("expected a statement");
+            };
+            statement.references.insert("parallel".into(), to.clone());
+        }
+        let evidence = serde_json::from_str(include_str!("../../tests/fixtures/k02/evidence.json")).unwrap();
+        domain.revise("register", &BTreeSet::new(), &revision()).unwrap();
+        let basis = domain.prepare("bounds", &review.input, &review.context).unwrap();
+        let receipt = domain.confirm("bounds", "review", &basis, &review.input, &review.context, &evidence).unwrap();
+
+        let reopened = Store::new(repo.path());
+        let history = History::read(&reopened).unwrap();
+        let state = &history.states[&receipt];
+        assert_eq!(state.snapshots.len(), 6);
+        assert_eq!(state.snapshots[&original].references["parallel"], other_paper);
+        assert_eq!(state.snapshots[&other_paper].references["parallel"], original);
+    }
+
+    #[test]
     fn domain_replay_requires_the_right_body_kinds_for_the_event() {
         let repo = tempfile::tempdir().unwrap();
         let store = Store::new(repo.path());
