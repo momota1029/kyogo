@@ -5,6 +5,7 @@ pub mod lean;
 mod history;
 mod model;
 mod rename;
+pub mod review;
 mod status;
 mod synthetic;
 pub mod tex;
