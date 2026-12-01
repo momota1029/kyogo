@@ -4,6 +4,7 @@ mod history;
 mod model;
 mod status;
 mod synthetic;
+pub mod tex;
 
 pub use history::GroupHead;
 pub use model::{
