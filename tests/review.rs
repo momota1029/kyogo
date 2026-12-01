@@ -558,3 +558,29 @@ fn offline_cli_outputs_the_library_request_and_round_trips_a_fake_response() {
     assert!(matches!(serde_json::from_slice::<ReviewApplication>(&result.stdout).unwrap(), ReviewApplication::Confirmed { .. }));
     assert!(cli(root, &["verify", "--domain"]).status.success());
 }
+
+#[test]
+fn saved_questions_require_the_original_prompt_revision() {
+    let mut fixture = Fixture::new();
+    let store = Store::new(fixture.repo.path());
+    let domain = Correspondence::new(&store);
+    let initial = fixture.start(&domain);
+    let (receipt, questions) = outstanding(&fixture.session(&domain));
+    let decision = AuthorDecision {
+        author: "synthetic-author".into(),
+        answers: questions.iter().map(|question| answer(question, AuthorAction::ConfirmCorrespondence)).collect(),
+    };
+    let original_revision = fixture.options.task_policy.prompt_revision.clone();
+    fixture.options.task_policy.prompt_revision = "synthetic-2".into();
+    let session = fixture.session(&domain);
+    assert!(matches!(session.prepare(), Err(Error::StaleBasis(_))));
+    assert!(matches!(session.answer("revised-prompt", receipt, &decision), Err(Error::StaleBasis(_))));
+    assert_eq!(domain.heads("bounds").unwrap(), [initial].into());
+
+    fixture.options.task_policy.prompt_revision = original_revision;
+    assert_eq!(fixture.session(&domain).prepare().unwrap(), ReviewPlan::AwaitingAuthor { receipt, questions });
+    assert!(matches!(
+        fixture.session(&domain).answer("revised-prompt", receipt, &decision).unwrap(),
+        ReviewApplication::Confirmed { .. }
+    ));
+}

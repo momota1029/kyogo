@@ -267,11 +267,15 @@ impl ReviewSession<'_> {
     fn plan_current(&self, history: &History) -> Result<ReviewPlan> {
         let receipt = single_head(self.group, &history.inventory.heads(&target(self.group)?))?;
         let observed = self.observe(history, receipt, None)?;
-        let journal = journal_target(self.group, digest(&observed.basis)?);
+        let basis_digest = digest(&observed.basis)?;
+        let journal = journal_target(self.group, basis_digest);
         if let Some(id) = one_journal_head(&journal, &history.inventory.heads(&journal))? {
             return Ok(match &history.reviews[&id] {
-                ReviewJournalEntry::Questions { summary, .. } => ReviewPlan::AwaitingAuthor {
-                    receipt: id, questions: summary.questions(self.group)?,
+                ReviewJournalEntry::Questions { summary, .. } => {
+                    if summary.request_id != request::request_id(self.group, basis_digest, self.options)? {
+                        return Err(self.stale());
+                    }
+                    ReviewPlan::AwaitingAuthor { receipt: id, questions: summary.questions(self.group)? }
                 },
                 ReviewJournalEntry::Restart { .. } => ReviewPlan::Blocked { reason: ReviewBlock::Reobserve },
             });
