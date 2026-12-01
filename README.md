@@ -12,7 +12,7 @@ Rust ライブラリとして、内容アドレス付きレコードの保存、
 レコードは Git diff で読める UTF-8 テキストで保存し、スナップショットなどの大きな内容はブロブとして共有します。
 保存形式は **不安定** です。ディレクトリ名の `v1` は実験用で、公開形式の互換性を約束するものではありません。
 対応群の登録、確認、差分表示、競合解決を CLI と Rust ライブラリで試せます。実験用 TeX と Lean アダプターで観測し、確認済みの群の改名を機械で検証できます。
-[TeX の対応範囲と操作](docs/tex.md)、[Lean 宣言の観測](docs/lean.md)、[合成フィクスチャでの実行手順](docs/correspondence.md)、[改名の機械確認](docs/rename.md)、[保存形式の詳細](docs/store.md) を参照してください。
+[TeX の対応範囲と操作](docs/tex.md)、[Lean 宣言の観測](docs/lean.md)、[合成フィクスチャでの実行手順](docs/correspondence.md)、[改名の機械確認](docs/rename.md)、[版付きモデル照合と著者への問い](docs/review.md)、[保存形式の詳細](docs/store.md) を参照してください。
 
 ```sh
 cargo test --locked
