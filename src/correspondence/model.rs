@@ -189,7 +189,11 @@ pub struct StatementSnapshot {
     pub locator: String,
     pub source: ObjectId,
     pub excerpt: String,
+    /// The first range for a fragmented claim, or the full range for a single slice.
     pub span: SourceSpan,
+    /// All ranges in original traversal order when the claim has more than one slice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fragments: Vec<SourceSpan>,
     pub normalized: String,
     pub references: BTreeMap<String, UnitKey>,
     pub dependencies: BTreeSet<UnitKey>,
@@ -212,10 +216,27 @@ impl StatementSnapshot {
 
     pub(crate) fn validate(&self, basis: &SourceBasis, raw: &str) -> Result<()> {
         self.unit.validate()?;
-        validate_path(&self.span.path)?;
-        if basis.files.get(&self.span.path) != Some(&self.span.file_hash)
-            || self.span.end.checked_sub(self.span.start) != Some(raw.len() as u64)
-            || raw.is_empty()
+        let spans = if self.fragments.is_empty() {
+            std::slice::from_ref(&self.span)
+        } else {
+            if self.fragments.len() < 2 || self.fragments.first() != Some(&self.span) {
+                return Err(invalid(format!("invalid fragments for {:?}", self.unit)));
+            }
+            &self.fragments
+        };
+        let mut remainder = raw;
+        for span in spans {
+            validate_path(&span.path)?;
+            let length = span.end.checked_sub(span.start).and_then(|length| usize::try_from(length).ok());
+            let Some((slice, rest)) = length.and_then(|length| remainder.split_at_checked(length)) else {
+                return Err(invalid(format!("invalid source range for {:?}", self.unit)));
+            };
+            if slice.is_empty() || basis.files.get(&span.path) != Some(&span.file_hash) {
+                return Err(invalid(format!("invalid source range for {:?}", self.unit)));
+            }
+            remainder = rest;
+        }
+        if !remainder.is_empty()
             || self.locator.is_empty()
             || self.normalized.is_empty()
             || self.references.keys().any(String::is_empty)

@@ -16,6 +16,7 @@ const JA: &[(&str, &str)] = &[
     ("ja/sections/bounds.tex", include_str!("fixtures/tex/ja/sections/bounds.tex")),
     ("ja/parts/statement.tex", include_str!("fixtures/tex/ja/parts/statement.tex")),
 ];
+const EN: &str = include_str!("fixtures/tex/en/main.tex");
 
 fn put(base: &Path, path: &str, text: &str) {
     let path = base.join(path);
@@ -58,6 +59,14 @@ fn japanese(base: &Path) -> TexRegistration {
         ("eq:upper".into(), "upper".into()), ("eq:other".into(), "other".into()), ("eq:last".into(), "last".into()),
     ].into();
     registration.citation_ids = [("source-ja".into(), "source".into())].into();
+    registration
+}
+
+fn english(base: &Path) -> TexRegistration {
+    put(base, "en/main.tex", EN);
+    let mut registration = registration("en-paper", "en/main.tex");
+    registration.equation_ids = [("eq:translated-upper".into(), "upper".into())].into();
+    registration.citation_ids = [("source-en".into(), "source".into())].into();
     registration
 }
 
@@ -182,4 +191,277 @@ fn repeated_and_unconfirmed_inputs_are_not_continuity_evidence() {
     assert!(diagnostics(&repeated).contains(&("repeated_source", DiagnosticKind::Ambiguous)));
     assert!(repeated.deleted_ids.is_empty());
     assert_ne!(repeated.candidates[0].ranges[0].traversal, repeated.candidates[1].ranges[0].traversal);
+}
+
+fn theorem_key(input: &TexRegistration) -> kyogo::correspondence::UnitKey {
+    let id = input.confirmed.units.iter().find(|unit| unit.kind == UnitKind::Theorem).unwrap().id.as_str();
+    kyogo::correspondence::UnitKey { artifact: input.artifact.clone(), unit: id.into() }
+}
+
+#[test]
+fn translation_group_replays_claims_and_diffs_each_side_and_its_dependencies() {
+    use kyogo::{Error, Store};
+    use kyogo::correspondence::{
+        ArtifactKind, Correspondence, Evidence, GroupRevision, Member, ProofCheck,
+        ReviewContext, Side, StatusKind, UnknownReason,
+        tex::TexInput,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let mut ja = japanese(base);
+    let mut en = english(base);
+    confirm_ids(base, &mut ja);
+    confirm_ids(base, &mut en);
+    let side = |registration: &TexRegistration, language: &str, role: &str| Side {
+        artifact: registration.artifact.clone(), kind: ArtifactKind::Tex, language: Some(language.into()),
+        members: [(format!("{language}-claim"), Member {
+            unit: theorem_key(registration), role: role.into(), scope: "claim".into(), ordinal: None,
+        })].into(),
+    };
+    let group = GroupRevision {
+        group_id: "bounds".into(), retired: false, sides: [
+            ("en".into(), side(&en, "en", "translation")),
+            ("ja".into(), side(&ja, "ja", "statement")),
+        ].into(),
+    };
+    let mut input = TexInput { artifacts: vec![ja.clone(), en.clone()] };
+    let context = ReviewContext {
+        ruleset: "manual-translation-1".into(), symbol_table_revision: None,
+        glossary_revision: None, shared_heads: BTreeMap::new(),
+    };
+    let evidence = Evidence {
+        method: "human".into(), actor: "synthetic-author".into(), note: "Reviewed both synthetic claims.".into(),
+    };
+
+    let store = Store::new(base);
+    let correspondence = Correspondence::new(&store);
+    correspondence.revise("register", &Default::default(), &group).unwrap();
+    assert_eq!(correspondence.status_tex("bounds", base, &input, &context).unwrap().kind, StatusKind::Unconfirmed);
+    let basis = correspondence.prepare_tex("bounds", base, &input, &context).unwrap();
+    input.artifacts.reverse();
+    assert_eq!(basis, correspondence.prepare_tex("bounds", base, &input, &context).unwrap());
+
+    let edit = EN.replace("suppose", "assume");
+    put(base, "en/main.tex", &edit);
+    assert!(matches!(
+        correspondence.confirm_tex("bounds", "stale", &basis, base, &input, &context, &evidence),
+        Err(Error::StaleBasis(_))
+    ));
+    put(base, "en/main.tex", EN);
+    let receipt = correspondence.confirm_tex("bounds", "review", &basis, base, &input, &context, &evidence).unwrap();
+    put_json(base, "review.json", &serde_json::json!({ "tex": input, "context": context }));
+    put_json(base, "basis.json", &basis);
+    put_json(base, "evidence.json", &evidence);
+    assert_eq!(cli(base, &["confirm", "bounds", "review", "basis.json", "review.json", "evidence.json"]),
+        serde_json::to_value(receipt).unwrap());
+    assert_eq!(cli(base, &["status", "bounds", "review.json"]),
+        serde_json::to_value(correspondence.status_tex("bounds", base, &input, &context).unwrap()).unwrap());
+    assert_eq!(cli(base, &["prepare", "bounds", "review.json"]),
+        serde_json::to_value(correspondence.prepare_tex("bounds", base, &input, &context).unwrap()).unwrap());
+    let replay = correspondence.replay().unwrap();
+    let confirmation = replay[&receipt].confirmation.as_ref().unwrap();
+    let (ja_snapshot, old_ja) = correspondence.snapshot(confirmation.members["ja-claim"]).unwrap();
+    let (_, old_en) = correspondence.snapshot(confirmation.members["en-claim"]).unwrap();
+    assert!(old_en.contains("For each"));
+    assert!(old_ja.contains(&japanese_parts()));
+    assert!(ja_snapshot.fragments.len() > 2);
+    assert!(!old_ja.contains("第一の式から従う。"));
+    assert_eq!(ja_snapshot.references["eq:other"].unit, "tex-eq.other");
+    assert!(confirmation.snapshots["ja-paper"].contains_key("tex-eq.other"));
+
+    let comparison = || correspondence.status_tex("bounds", base, &input, &context).unwrap().heads
+        .remove(&receipt).unwrap().diff;
+    assert_eq!(comparison().kind, StatusKind::Confirmed);
+    assert_eq!(cli(base, &["diff", "bounds", "review.json"])[receipt.to_string()],
+        serde_json::to_value(comparison()).unwrap());
+
+    // Delimiter and built-in operator aliases share the limited formula normal form.
+    let equivalent = EN.replace(r"\(n\)", "$n$").replace(r"\leq", r"\le");
+    put(base, "en/main.tex", &equivalent);
+    assert_eq!(comparison().kind, StatusKind::Confirmed);
+    put(base, "en/main.tex", &edit);
+    assert_eq!(comparison().changed_sides.into_iter().collect::<Vec<_>>(), ["en"]);
+    put(base, "en/main.tex", EN);
+
+    let proof_edit = JA[2].1.replace("第一の式から従う。", "第二の式から従う。");
+    put(base, JA[2].0, &proof_edit);
+    let proof_diff = comparison();
+    assert_eq!(proof_diff.kind, StatusKind::Confirmed);
+    assert_eq!(proof_diff.proof_changes.into_iter().collect::<Vec<_>>(), ["ja-claim"]);
+
+    let proof_unknown = JA[2].1.replace(r"\ref{thm:bounds}", r"\ref{thm:missing}");
+    put(base, JA[2].0, &proof_unknown);
+    let proof_diff = comparison();
+    assert_eq!(proof_diff.kind, StatusKind::Confirmed);
+    assert!(proof_diff.proof_changes.is_empty());
+    assert_eq!(proof_diff.proof_checks["ja-claim"], ProofCheck::Unknown);
+    assert!(diagnostics(&observe(base, &ja).unwrap()).contains(&("proof_attribution", DiagnosticKind::Ambiguous)));
+    let proof_unknown = JA[2].1.replace("第一の式から従う。", r"See \ref{thm:missing}.");
+    put(base, JA[2].0, &proof_unknown);
+    let proof_diff = comparison();
+    assert_eq!(proof_diff.kind, StatusKind::Confirmed);
+    assert_eq!(proof_diff.proof_checks["ja-claim"], ProofCheck::Unknown);
+    put(base, JA[2].0, JA[2].1);
+
+    let other = JA[1].1.replace("b^2", "b^3");
+    put(base, JA[1].0, &other);
+    assert_eq!(comparison().changed_sides.into_iter().collect::<Vec<_>>(), ["ja"]);
+    put(base, JA[1].0, JA[1].1);
+
+    let macro_change = JA[0].1.replace(r"\newcommand{\kyogobound}{b}", r"\newcommand{\kyogobound}{c}");
+    put(base, JA[0].0, &macro_change);
+    assert_eq!(comparison().changed_sides.into_iter().collect::<Vec<_>>(), ["ja"]);
+    put(base, JA[0].0, JA[0].1);
+
+    fs::remove_file(base.join(JA[3].0)).unwrap();
+    let incomplete = comparison();
+    assert!(matches!(incomplete.unknown_members["ja-claim"], UnknownReason::Unsupported { .. }));
+    assert!(incomplete.missing_members.is_empty());
+    assert!(!incomplete.unknown_members.contains_key("en-claim"));
+    let blocked = correspondence.prepare_tex("bounds", base, &input, &context).unwrap();
+    assert!(matches!(
+        correspondence.confirm_tex("bounds", "blocked", &blocked, base, &input, &context, &evidence),
+        Err(Error::IncompleteObservation { .. })
+    ));
+    assert_eq!(correspondence.snapshot(confirmation.members["ja-claim"]).unwrap().1, old_ja);
+    assert_eq!(correspondence.replay().unwrap().len(), 2);
+}
+
+#[test]
+fn cli_tex_scan_uses_the_same_adapter() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let mut registration = english(base);
+    confirm_ids(base, &mut registration);
+    put_json(base, "registration.json", &registration);
+    assert_eq!(cli(base, &["tex-scan", "registration.json"]),
+        serde_json::to_value(observe(base, &registration).unwrap()).unwrap());
+}
+
+fn put_json(base: &Path, name: &str, value: &impl serde::Serialize) {
+    fs::write(base.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+fn cli(base: &Path, args: &[&str]) -> serde_json::Value {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kyogo"))
+        .current_dir(base)
+        .args(["--root", base.to_str().unwrap()])
+        .args(args)
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn only_a_complete_singleton_deletion_is_reported_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    put(base, "main.tex", r"\begin{theorem}\label{k}Unique theorem.\end{theorem}");
+    let mut registration = registration("paper", "main.tex");
+    registration.patch = Some(current(base, &registration).patch);
+    let pending = observe(base, &registration).unwrap();
+    assert!(pending.candidates[0].unit.is_none());
+    assert!(pending.deleted_ids.is_empty());
+    confirm_ids(base, &mut registration);
+    let id = theorem_key(&registration).unit;
+
+    put(base, "main.tex", "");
+    let deleted = observe(base, &registration).unwrap();
+    assert!(deleted.complete, "{:?}", diagnostics(&deleted));
+    assert!(deleted.deleted_ids.contains(&id));
+
+    put(base, "main.tex", r"\input{absent}");
+    let unavailable = observe(base, &registration).unwrap();
+    assert!(!unavailable.complete);
+    assert!(unavailable.deleted_ids.is_empty());
+    assert!(diagnostics(&unavailable).contains(&("tojihimo_scan", DiagnosticKind::Unsupported)));
+}
+
+#[test]
+fn saved_split_and_merge_cannot_establish_identity_continuity() {
+    use tojihimo::v3::{Before, PatchEntry};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let mut registration = registration("paper", "main.tex");
+    let parent_text = r"\begin{theorem}\label{parent}A long statement with distinctive contents.\end{theorem}";
+    let child_text = r"\begin{theorem}\label{child}An independently worded assertion.\end{theorem}";
+    let both = format!("{parent_text}\n{child_text}");
+    put(base, "main.tex", parent_text);
+    confirm_ids(base, &mut registration);
+    let parent = registration.confirmed.units[0].clone();
+    put(base, "main.tex", &both);
+    let added = current(base, &registration);
+    let mut child = added.patch.entries.values().find(|entry| entry.kind == EntryKind::Add).unwrap().after[0].clone();
+    child.split_parent = Some(parent.id.clone());
+    let before = |unit: &v3::UnitRecord| Before { id: unit.id.clone(), content_hash: unit.content_hash.clone() };
+    let mut split = Patch::empty(&registration.confirmed).unwrap();
+    split.target_order = vec![parent.id.clone(), child.id.clone()];
+    split.entries.insert(parent.id.clone().min(child.id.clone()), PatchEntry {
+        kind: EntryKind::Split, before: vec![before(&parent)], after: vec![parent.clone(), child],
+        after_anchor: None, merged_into: BTreeMap::new(), blocks: Vec::new(),
+    });
+    split.validate(&registration.confirmed).unwrap();
+    registration.patch = Some(split);
+    let split = observe(base, &registration).unwrap();
+    assert!(split.complete, "{:?}", diagnostics(&split));
+    assert!(split.candidates.iter().all(|candidate| candidate.unit.is_none()));
+    assert!(split.ambiguous_ids.contains(parent.id.as_str()));
+
+    confirm_ids(base, &mut registration);
+    let child = registration.confirmed.units.iter().find(|unit| unit.id != parent.id).unwrap();
+    let mut merge = Patch::empty(&registration.confirmed).unwrap();
+    merge.target_order = vec![parent.id.clone()];
+    merge.entries.insert(parent.id.clone().min(child.id.clone()), PatchEntry {
+        kind: EntryKind::Merge, before: vec![before(&parent), before(child)], after: vec![parent.clone()],
+        after_anchor: None, merged_into: [(child.id.clone(), parent.id.clone())].into(), blocks: Vec::new(),
+    });
+    merge.validate(&registration.confirmed).unwrap();
+    registration.patch = Some(merge);
+    put(base, "main.tex", parent_text);
+    let merge = observe(base, &registration).unwrap();
+    assert!(merge.complete, "{:?}", diagnostics(&merge));
+    assert!(merge.candidates[0].unit.is_none());
+    assert!(merge.ambiguous_ids.contains(parent.id.as_str()));
+    assert!(merge.ambiguous_ids.contains(child.id.as_str()));
+    assert!(merge.deleted_ids.is_empty());
+}
+
+#[test]
+fn command_arguments_cannot_be_assembled_at_an_input_seam() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    put(base, "part.tex", "{cross-fragment argument}");
+    put(base, "main.tex", r"\begin{theorem}Text \emph\input{part}\end{theorem}");
+    let view = observe(base, &registration("paper", "main.tex")).unwrap();
+    assert!(!view.complete);
+    assert!(diagnostics(&view).contains(&("command_argument", DiagnosticKind::Unsupported)));
+}
+
+#[test]
+fn literal_includes_stay_inside_the_registration_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().join("inside");
+    put(temp.path(), "outside.tex", r"\begin{definition}Out of scope.\end{definition}");
+    put(&base, "main.tex", r"\include{part}");
+    put(&base, "part.tex", r"\begin{definition}\textbf{A} \textit{definition} with
+        {grouped text}.
+        \begin{equation*} x_{1}^2=\sqrt{16} \end{equation*}
+        \begin{align*} x&=2\\ y&=3\end{align*}
+        \end{definition}");
+    let mut registration = registration("paper", "main.tex");
+    confirm_ids(&base, &mut registration);
+    let view = observe(&base, &registration).unwrap();
+    assert!(view.complete, "{:?}", diagnostics(&view));
+    assert!(diagnostics(&view).is_empty());
+    assert_eq!(view.candidates[0].statement.as_ref().unwrap().environment, "definition");
+    assert!(view.source.files.contains_key("part.tex"));
+
+    put(&base, "main.tex", r"\input{../outside}");
+    let outside = observe(&base, &registration).unwrap();
+    assert!(diagnostics(&outside).contains(&("tojihimo_scan", DiagnosticKind::Unsupported)));
+    assert!(outside.candidates.is_empty());
+    assert!(outside.deleted_ids.is_empty());
+    assert!(!outside.source.files.keys().any(|path| path.contains("outside")));
 }

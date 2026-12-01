@@ -1,4 +1,4 @@
-//! Symmetric correspondence groups, observed by synthetic adapters.
+//! Symmetric correspondence groups with synthetic and TeX observations.
 
 mod history;
 mod model;
@@ -15,13 +15,28 @@ pub use model::{
 pub use status::{GroupStatus, HeadComparison, HeadDiff, StatusKind};
 pub use synthetic::{SyntheticArtifact, SyntheticInput, SyntheticObservation, SyntheticStatement, UnknownReason};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
 use crate::{Blob, Body, CommitBatch, Error, Event, EventKind, ObjectId, Record, Result, Store};
 use crate::schema::{self, Payload, invalid};
 use history::{History, State, read_blob, validate_shared};
 use model::validate_id;
 use synthetic::{Capture, Observation};
+use tex::TexInput;
+
+enum ReviewInput<'a> {
+    Synthetic(&'a SyntheticInput),
+    Tex { base: &'a Path, input: &'a TexInput },
+}
+
+impl ReviewInput<'_> {
+    fn capture(&self, group: &GroupRevision) -> Result<Capture> {
+        match self {
+            Self::Synthetic(input) => Capture::new(group, input),
+            Self::Tex { base, input } => tex::capture(group, base, input),
+        }
+    }
+}
 
 /// Logical read and write operations for one store.
 pub struct Correspondence<'a> {
@@ -76,6 +91,17 @@ impl<'a> Correspondence<'a> {
 
     /// Derives a status and difference for every head using a caller-supplied observation.
     pub fn status(&self, group: &str, input: &SyntheticInput, context: &ReviewContext) -> Result<GroupStatus> {
+        self.status_from(group, &ReviewInput::Synthetic(input), context)
+    }
+
+    /// Observes registered TeX sides and derives status against each current group head.
+    pub fn status_tex(
+        &self, group: &str, base: &Path, input: &TexInput, context: &ReviewContext,
+    ) -> Result<GroupStatus> {
+        self.status_from(group, &ReviewInput::Tex { base, input }, context)
+    }
+
+    fn status_from(&self, group: &str, input: &ReviewInput<'_>, context: &ReviewContext) -> Result<GroupStatus> {
         context.validate()?;
         let target = target(group)?;
         let history = History::read(self.store)?;
@@ -100,6 +126,17 @@ impl<'a> Correspondence<'a> {
 
     /// Captures the current group tip and exact synthetic input without publishing objects.
     pub fn prepare(&self, group: &str, input: &SyntheticInput, context: &ReviewContext) -> Result<ReviewBasis> {
+        self.prepare_from(group, &ReviewInput::Synthetic(input), context)
+    }
+
+    /// Captures the registered TeX input and the guarded group tip for review.
+    pub fn prepare_tex(
+        &self, group: &str, base: &Path, input: &TexInput, context: &ReviewContext,
+    ) -> Result<ReviewBasis> {
+        self.prepare_from(group, &ReviewInput::Tex { base, input }, context)
+    }
+
+    fn prepare_from(&self, group: &str, input: &ReviewInput<'_>, context: &ReviewContext) -> Result<ReviewBasis> {
         let target = target(group)?;
         let history = History::read(self.store)?;
         let heads = history.inventory.heads(&target);
@@ -112,7 +149,7 @@ impl<'a> Correspondence<'a> {
                 return Err(Error::StaleParents { target: target.clone(), expected: expected.clone(), actual });
             }
         }
-        let capture = Capture::new(&state.head.revision, input)?;
+        let capture = input.capture(&state.head.revision)?;
         Ok(basis(state, heads, context, &capture))
     }
 
@@ -127,6 +164,32 @@ impl<'a> Correspondence<'a> {
         context: &ReviewContext,
         evidence: &Evidence,
     ) -> Result<ObjectId> {
+        self.confirm_from(group, operation, expected, &ReviewInput::Synthetic(input), context, evidence)
+    }
+
+    /// Reobserves both TeX sides and their resolved dependencies before recording explicit review evidence.
+    pub fn confirm_tex(
+        &self,
+        group: &str,
+        operation: &str,
+        expected: &ReviewBasis,
+        base: &Path,
+        input: &TexInput,
+        context: &ReviewContext,
+        evidence: &Evidence,
+    ) -> Result<ObjectId> {
+        self.confirm_from(group, operation, expected, &ReviewInput::Tex { base, input }, context, evidence)
+    }
+
+    fn confirm_from(
+        &self,
+        group: &str,
+        operation: &str,
+        expected: &ReviewBasis,
+        input: &ReviewInput<'_>,
+        context: &ReviewContext,
+        evidence: &Evidence,
+    ) -> Result<ObjectId> {
         let target = target(group)?;
         let history = History::read(self.store)?;
         let receipt = single_head(group, &expected.heads)?;
@@ -137,7 +200,7 @@ impl<'a> Correspondence<'a> {
         }
         evidence.validate()?;
         validate_shared(self.store, &history.inventory, context, &target)?;
-        let capture = Capture::new(revision, input)?;
+        let capture = input.capture(revision)?;
         let basis = basis(state, expected.heads.clone(), context, &capture);
         if &basis != expected {
             return Err(Error::StaleBasis(group.into()));

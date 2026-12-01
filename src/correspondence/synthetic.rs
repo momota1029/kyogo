@@ -122,6 +122,7 @@ impl Capture {
                                 start: statement.start,
                                 end: statement.end,
                             },
+                            fragments: Vec::new(),
                             normalized: statement.normalized.clone(),
                             references: statement.references.clone(),
                             dependencies: statement.dependencies.clone(),

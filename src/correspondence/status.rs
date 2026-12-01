@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ObjectId, Result};
 use super::history::{GroupHead, State};
 use super::model::{ProofCheck, ReviewContext, StatementSnapshot};
-use super::synthetic::{Capture, Observation, SyntheticInput, UnknownReason};
+use super::synthetic::{Observation, UnknownReason};
 
 /// Summary status. The detail fields retain simultaneous changes and diagnostics.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -60,14 +60,14 @@ pub struct GroupStatus {
     pub heads: BTreeMap<ObjectId, HeadComparison>,
 }
 
-pub(crate) fn diff(state: &State, input: &SyntheticInput, context: &ReviewContext) -> Result<HeadDiff> {
+pub(super) fn diff(state: &State, input: &super::ReviewInput<'_>, context: &ReviewContext) -> Result<HeadDiff> {
     let group = &state.head.revision;
     let mut diff = HeadDiff::default();
     if group.retired {
         diff.kind = StatusKind::Retired;
         return Ok(diff);
     }
-    let capture = Capture::new(group, input)?;
+    let capture = input.capture(group)?;
     let confirmation = state.head.confirmation.as_ref();
     for (side, id, member) in group.members() {
         let snapshot = match capture.observations.get(&member.unit) {
@@ -95,7 +95,9 @@ pub(crate) fn diff(state: &State, input: &SyntheticInput, context: &ReviewContex
         let Some(confirmation) = confirmation else {
             continue;
         };
-        if state.snapshots[&member.unit].proof_fingerprint != snapshot.proof_fingerprint {
+        let proof_unobserved = matches!(input, super::ReviewInput::Tex { .. })
+            && snapshot.proof_check == Some(ProofCheck::Unknown);
+        if !proof_unobserved && state.snapshots[&member.unit].proof_fingerprint != snapshot.proof_fingerprint {
             diff.proof_changes.insert(id.clone());
         }
         let units = closure.unwrap_or_else(|_| [member.unit.clone()].into());

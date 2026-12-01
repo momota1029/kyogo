@@ -1,5 +1,6 @@
 //! Conservative TeX statement observations using a pinned tojihimo parser.
 
+mod capture;
 mod extract;
 mod identity;
 mod lex;
@@ -8,6 +9,8 @@ mod observe;
 mod resolve;
 mod syntax;
 
+pub use capture::TexInput;
+pub(crate) use capture::capture;
 pub use extract::{ProofBasis, TexProof, TexStatement};
 pub use math::{Atom, Formula, MathMode, MathRow};
 pub use observe::{TexCandidate, TexObservation, observe};

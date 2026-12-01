@@ -53,8 +53,17 @@ pub struct TexObservation {
     pub deleted_ids: BTreeSet<String>,
 }
 
+pub(super) struct Observed {
+    pub view: TexObservation,
+    pub snapshot: Snapshot,
+}
+
 /// Observe one registration within the specified directory without running TeX.
 pub fn observe(base: &Path, registration: &TexRegistration) -> Result<TexObservation> {
+    Ok(scan(base, registration)?.view)
+}
+
+pub(super) fn scan(base: &Path, registration: &TexRegistration) -> Result<Observed> {
     validate_id("artifact", &registration.artifact)?;
     let root = registration.root.to_str().unwrap_or("");
     validate_path(root)?;
@@ -119,7 +128,7 @@ pub fn observe(base: &Path, registration: &TexRegistration) -> Result<TexObserva
         view.diagnostics.push(Diagnostic::new(
             DiagnosticKind::Unsupported, "document_limit", "TeX traversal exceeds the 2 MiB profile limit", Vec::new(),
         ));
-        return Ok(view);
+        return Ok(Observed { view, snapshot });
     }
 
     let current = match &registration.patch {
@@ -231,7 +240,7 @@ pub fn observe(base: &Path, registration: &TexRegistration) -> Result<TexObserva
     } else {
         view.ambiguous_ids.extend(deleted);
     }
-    Ok(view)
+    Ok(Observed { view, snapshot })
 }
 
 fn identity_error(message: String) -> Diagnostic {
@@ -251,7 +260,7 @@ fn reconcile(
     Ok(continuity(&registration.confirmed, saved, &current))
 }
 
-fn source_text(snapshot: &Snapshot) -> BTreeMap<&str, (&str, ObjectId)> {
+pub(super) fn source_text(snapshot: &Snapshot) -> BTreeMap<&str, (&str, ObjectId)> {
     snapshot.sources.iter().map(|source| (
         source.path.as_str(),
         (source.original_text.as_str(), ObjectId::digest(source.original_text.as_bytes())),

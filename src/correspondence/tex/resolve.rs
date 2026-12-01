@@ -152,3 +152,45 @@ pub(super) fn title_reference(nodes: &[TexNode], references: &mut Vec<(Reference
         }
     }
 }
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum NormalNode<'a> {
+    Text { text: &'a str },
+    Group { body: Vec<NormalNode<'a>> },
+    Command { name: &'a str, body: Vec<NormalNode<'a>> },
+    Math { mode: MathMode, rows: Vec<NormalRow<'a>> },
+    Reference { command: ReferenceKind, target: &'a TexTarget },
+}
+
+#[derive(Serialize)]
+pub(super) struct NormalRow<'a> {
+    cells: &'a [Vec<Atom>],
+    local: Option<&'a str>,
+}
+
+impl<'a> NormalRow<'a> {
+    fn new(row: &'a MathRow, ids: &'a BTreeMap<String, String>) -> Self {
+        Self { cells: &row.cells, local: row.label.as_ref().map(|label| ids[&label.key].as_str()) }
+    }
+}
+
+pub(super) fn normal<'a>(
+    nodes: &'a [TexNode], ids: &'a BTreeMap<String, String>, references: &mut BTreeMap<String, UnitKey>,
+) -> Vec<NormalNode<'a>> {
+    nodes.iter().map(|node| match &node.form {
+        NodeForm::Text { text } => NormalNode::Text { text },
+        NodeForm::Group { body } => NormalNode::Group { body: normal(body, ids, references) },
+        NodeForm::Command { name, body } => NormalNode::Command { name, body: normal(body, ids, references) },
+        NodeForm::Math { formula } => NormalNode::Math {
+            mode: formula.mode, rows: formula.rows.iter().map(|row| NormalRow::new(row, ids)).collect(),
+        },
+        NodeForm::Reference { command, key, target } => {
+            let target = target.as_ref().expect("only resolved claims are captured");
+            if let TexTarget::Statement { unit } | TexTarget::Equation { unit, .. } = target {
+                references.insert(key.clone(), unit.clone());
+            }
+            NormalNode::Reference { command: *command, target }
+        }
+    }).collect()
+}

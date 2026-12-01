@@ -2,6 +2,7 @@ use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::Path, process::ExitC
 
 use kyogo::{Error, ObjectId, Store};
 use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, ReviewBasis, ReviewContext, SyntheticInput};
+use kyogo::correspondence::tex::{self, TexInput, TexRegistration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const USAGE: &str = "\
@@ -9,6 +10,7 @@ Usage: kyogo [--root DIR] COMMAND
   revise REVISION.json OPERATION [HEAD]
   status GROUP REVIEW.json
   diff GROUP REVIEW.json
+  tex-scan REGISTRATION.json
   prepare GROUP REVIEW.json
   confirm GROUP OPERATION BASIS.json REVIEW.json EVIDENCE.json
   resolve GROUP OPERATION SELECTED_HEAD HEAD HEAD [HEAD ...]
@@ -30,10 +32,10 @@ enum CliError {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Review {
-    input: SyntheticInput,
-    context: ReviewContext,
+#[serde(untagged, deny_unknown_fields)]
+enum Review {
+    Synthetic { input: SyntheticInput, context: ReviewContext },
+    Tex { tex: TexInput, context: ReviewContext },
 }
 
 fn main() -> ExitCode {
@@ -68,8 +70,10 @@ fn run(args: &[String]) -> Result<(), CliError> {
             output(&domain.revise(operation, &heads(expected)?, &revision)?)
         }
         [cmd, group, file] if cmd == "status" || cmd == "diff" => {
-            let review: Review = load(file)?;
-            let status = domain.status(group, &review.input, &review.context)?;
+            let status = match load::<Review>(file)? {
+                Review::Synthetic { input, context } => domain.status(group, &input, &context)?,
+                Review::Tex { tex, context } => domain.status_tex(group, root, &tex, &context)?,
+            };
             if cmd == "status" {
                 output(&status)
             } else {
@@ -78,14 +82,24 @@ fn run(args: &[String]) -> Result<(), CliError> {
             }
         }
         [cmd, group, file] if cmd == "prepare" => {
-            let review: Review = load(file)?;
-            output(&domain.prepare(group, &review.input, &review.context)?)
+            let basis = match load::<Review>(file)? {
+                Review::Synthetic { input, context } => domain.prepare(group, &input, &context)?,
+                Review::Tex { tex, context } => domain.prepare_tex(group, root, &tex, &context)?,
+            };
+            output(&basis)
+        }
+        [cmd, file] if cmd == "tex-scan" => {
+            let registration: TexRegistration = load(file)?;
+            output(&tex::observe(root, &registration)?)
         }
         [cmd, group, operation, basis, review, evidence] if cmd == "confirm" => {
             let expected: ReviewBasis = load(basis)?;
-            let review: Review = load(review)?;
             let evidence: Evidence = load(evidence)?;
-            output(&domain.confirm(group, operation, &expected, &review.input, &review.context, &evidence)?)
+            let receipt = match load::<Review>(review)? {
+                Review::Synthetic { input, context } => domain.confirm(group, operation, &expected, &input, &context, &evidence)?,
+                Review::Tex { tex, context } => domain.confirm_tex(group, operation, &expected, root, &tex, &context, &evidence)?,
+            };
+            output(&receipt)
         }
         [cmd, group, operation, selected, expected @ ..] if cmd == "resolve" && expected.len() >= 2 => {
             output(&domain.resolve(group, operation, &heads(expected)?, selected.parse()?)?)
