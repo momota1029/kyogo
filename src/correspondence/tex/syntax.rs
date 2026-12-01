@@ -41,11 +41,13 @@ pub struct Label {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MacroUse {
     pub name: String,
+    pub definition_index: usize,
     pub invocation: Vec<TexRange>,
     pub definition: Vec<TexRange>,
 }
 
 pub(super) struct Macro {
+    pub index: usize,
     pub form: Vec<math::Atom>,
     pub definition: Vec<TexRange>,
 }

@@ -236,7 +236,8 @@ impl Document {
                     cursor.expect(Kind::Character(']'), "macro_arity")?;
                 }
                 let form = math::macro_body(cursor)?;
-                self.macros.insert(name.into(), Macro { form, definition: cursor.ranges(start) });
+                let index = self.macros.len();
+                self.macros.insert(name.into(), Macro { index, form, definition: cursor.ranges(start) });
             }
             _ => unreachable!(),
         }

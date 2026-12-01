@@ -56,6 +56,7 @@ pub struct TexObservation {
 pub(super) struct Observed {
     pub view: TexObservation,
     pub snapshot: Snapshot,
+    pub rename_guard: Option<ObjectId>,
 }
 
 /// Observe one registration within the specified directory without running TeX.
@@ -128,7 +129,7 @@ pub(super) fn scan(base: &Path, registration: &TexRegistration) -> Result<Observ
         view.diagnostics.push(Diagnostic::new(
             DiagnosticKind::Unsupported, "document_limit", "TeX traversal exceeds the 2 MiB profile limit", Vec::new(),
         ));
-        return Ok(Observed { view, snapshot });
+        return Ok(Observed { view, snapshot, rename_guard: None });
     }
 
     let current = match &registration.patch {
@@ -240,7 +241,8 @@ pub(super) fn scan(base: &Path, registration: &TexRegistration) -> Result<Observ
     } else {
         view.ambiguous_ids.extend(deleted);
     }
-    Ok(Observed { view, snapshot })
+    let rename_guard = super::rename::coverage(&view, &outside, registration)?;
+    Ok(Observed { view, snapshot, rename_guard })
 }
 
 fn identity_error(message: String) -> Diagnostic {

@@ -239,6 +239,7 @@ impl Parser<'_, '_, '_> {
                     self.cursor.bump();
                     self.uses.push(MacroUse {
                         name: name.into(), invocation: self.cursor.ranges(start),
+                        definition_index: definition.index,
                         definition: definition.definition.clone(),
                     });
                     return Ok(Atom::Expansion { body: definition.form.clone() });

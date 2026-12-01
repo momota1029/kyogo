@@ -4,6 +4,7 @@ pub mod lean;
 
 mod history;
 mod model;
+mod rename;
 mod status;
 mod synthetic;
 pub mod tex;
@@ -13,6 +14,10 @@ pub use model::{
     AdapterProfile, ArtifactKind, Confirmation, ConfirmationOrigin, Evidence, GroupRevision, Member, ProofCheck,
     Resolution, ReviewBasis, ReviewContext, Side, SourceBasis, SourceSpan, StatementSnapshot,
     UnitKey,
+};
+pub use rename::{
+    MechanicalEvidence, RenameNamespace, RenameOccurrence, RenameOutcome, RenameReviewReason,
+    RenameWitness, ResolvedClaim, ResolvedName, ScopedRename,
 };
 pub use status::{GroupStatus, HeadComparison, HeadDiff, StatusKind};
 pub use synthetic::{SyntheticArtifact, SyntheticInput, SyntheticObservation, SyntheticStatement, UnknownReason};
@@ -201,19 +206,25 @@ impl<'a> Correspondence<'a> {
             return Err(invalid("cannot confirm a retired group"));
         }
         evidence.validate()?;
+        if evidence.origin() == ConfirmationOrigin::Mechanical {
+            return Err(invalid("mechanical evidence must come from rename verification"));
+        }
         validate_shared(self.store, &history.inventory, context, &target)?;
         let capture = input.capture(revision)?;
         let basis = basis(state, expected.heads.clone(), context, &capture);
         if &basis != expected {
             return Err(Error::StaleBasis(group.into()));
         }
-        let mut units = BTreeSet::new();
-        for (_, _, member) in revision.members() {
-            units.extend(capture.closure(&member.unit).map_err(|unit| Error::IncompleteObservation {
-                group: group.into(), artifact: unit.artifact, unit: unit.unit,
-            })?);
-        }
+        let units = capture.group_closure(revision).map_err(|unit| Error::IncompleteObservation {
+            group: group.into(), artifact: unit.artifact, unit: unit.unit,
+        })?;
+        self.publish_confirmation(operation, revision, basis, evidence.clone(), None, &capture, units)
+    }
 
+    fn publish_confirmation(
+        &self, operation: &str, revision: &GroupRevision, basis: ReviewBasis, evidence: Evidence,
+        mechanical: Option<MechanicalEvidence>, capture: &Capture, units: BTreeSet<UnitKey>,
+    ) -> Result<ObjectId> {
         let mut records = Staged::default();
         records.add(revision)?;
         let mut ids = BTreeMap::new();
@@ -226,11 +237,63 @@ impl<'a> Correspondence<'a> {
             ids.insert(unit, id);
         }
         let members = revision.members().map(|(_, id, member)| (id.clone(), ids[&member.unit])).collect();
-        records.add(&Confirmation { basis, evidence: evidence.clone(), members, snapshots })?;
-        self.publish(
-            operation, group, EventKind::Confirmation, &expected.heads, records,
-            context.shared_heads.clone(),
+        let parents = basis.heads.clone();
+        let shared = basis.context.shared_heads.clone();
+        records.add(&Confirmation { basis, evidence, mechanical, members, snapshots })?;
+        self.publish(operation, &revision.group_id, EventKind::Confirmation, &parents, records, shared)
+    }
+
+    /// Reobserves a TeX group and publishes only a verified rename from its current confirmation.
+    pub fn confirm_tex_rename(
+        &self, group: &str, operation: &str, expected: &ReviewBasis, base: &Path,
+        input: &TexInput, context: &ReviewContext, permitted: &[ScopedRename],
+    ) -> Result<RenameOutcome> {
+        self.confirm_rename_from(
+            group, operation, expected, &ReviewInput::Tex { base, input }, context, permitted,
         )
+    }
+
+    fn confirm_rename_from(
+        &self, group: &str, operation: &str, expected: &ReviewBasis, input: &ReviewInput<'_>,
+        context: &ReviewContext, permitted: &[ScopedRename],
+    ) -> Result<RenameOutcome> {
+        use RenameReviewReason::*;
+        let needs = |reason| Ok(RenameOutcome::NeedsReview { reason });
+        let target = target(group)?;
+        let history = History::read(self.store)?;
+        let heads = history.inventory.heads(&target);
+        if heads.len() != 1 {
+            return needs(NoUniqueConfirmation);
+        }
+        let state = &history.states[heads.first().unwrap()];
+        let revision = &state.head.revision;
+        if revision.retired || state.head.confirmation.is_none() {
+            return needs(NoUniqueConfirmation);
+        }
+        validate_shared(self.store, &history.inventory, context, &target)?;
+        let capture = input.capture(revision)?;
+        let current = basis(state, heads, context, &capture);
+        if &current != expected {
+            return needs(ReviewBasisChanged);
+        }
+        let units = match capture.group_closure(revision) {
+            Ok(units) => units,
+            Err(unit) => return needs(IncompleteObservation { unit }),
+        };
+        let claims = units.iter().map(|unit| {
+            let Observation::Found(found) = &capture.observations[unit] else { unreachable!() };
+            (unit.clone(), (&found.snapshot, found.raw.0.as_str()))
+        }).collect();
+        let mechanical = match rename::verify(self.store, state, revision, &current, &claims, permitted)? {
+            Ok(evidence) => evidence,
+            Err(reason) => return needs(reason),
+        };
+        let evidence = rename::evidence();
+        match self.publish_confirmation(operation, revision, current, evidence, Some(mechanical), &capture, units) {
+            Ok(receipt) => Ok(RenameOutcome::Confirmed { receipt }),
+            Err(Error::StaleParents { .. }) => needs(ReviewBasisChanged),
+            Err(error) => Err(error),
+        }
     }
 
     /// Resolves concurrent heads by selecting one parent's complete group revision.

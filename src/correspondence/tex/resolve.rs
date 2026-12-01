@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::{
     Diagnostic, DiagnosticKind, TexRange, TexRegistration, TexTarget, UnitKey,
     math::{Atom, MathMode, MathRow},
-    syntax::{Label, NodeForm, ReferenceKind, TexNode},
+    syntax::{Label, MacroUse, NodeForm, ReferenceKind, TexNode},
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -15,6 +15,7 @@ pub struct Equation {
     pub mode: MathMode,
     pub row: usize,
     pub cells: Vec<Vec<Atom>>,
+    pub macros: Vec<MacroUse>,
     pub ranges: Vec<TexRange>,
 }
 
@@ -64,6 +65,9 @@ impl<'a> Resolver<'a> {
                             self.equations.push(Equation {
                                 label: label.clone(), target, row, mode: formula.mode,
                                 cells: math.cells.clone(), ranges: math.ranges.clone(),
+                                macros: formula.macros.iter().filter(|item| item.invocation.iter().all(|part| {
+                                    math.ranges.iter().any(|range| super::rename::contains(range, part))
+                                })).cloned().collect(),
                             });
                         }
                     }

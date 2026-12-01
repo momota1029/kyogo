@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{BodyKind, ObjectId, Result, schema::{Payload, invalid}};
+use super::rename::{MechanicalEvidence, ResolvedClaim};
 
 /// Stable source identity within an artifact. Locators are observation attributes.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -195,6 +196,8 @@ pub struct StatementSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fragments: Vec<SourceSpan>,
     pub normalized: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_claim: Option<ResolvedClaim>,
     pub references: BTreeMap<String, UnitKey>,
     pub dependencies: BTreeSet<UnitKey>,
     pub proof_fingerprint: Option<String>,
@@ -242,6 +245,9 @@ impl StatementSnapshot {
             || self.references.keys().any(String::is_empty)
         {
             return Err(invalid(format!("invalid snapshot for {:?}", self.unit)));
+        }
+        if let Some(claim) = &self.resolved_claim {
+            claim.validate(raw)?;
         }
         self.edges().try_for_each(UnitKey::validate)
     }
@@ -321,6 +327,8 @@ impl Evidence {
 pub struct Confirmation {
     pub basis: ReviewBasis,
     pub evidence: Evidence,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanical: Option<MechanicalEvidence>,
     pub members: BTreeMap<String, ObjectId>,
     pub snapshots: BTreeMap<String, BTreeMap<String, ObjectId>>,
 }

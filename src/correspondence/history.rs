@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Blob, Body, BodyKind, Event, EventKind, Inventory, ObjectId, Record, Result, Store};
 use crate::schema::{self, Payload, invalid};
 use super::model::{
-    Confirmation, GroupRevision, Resolution, ReviewContext, StatementSnapshot, UnitKey, validate_id,
+    Confirmation, ConfirmationOrigin, GroupRevision, Resolution, ReviewContext, StatementSnapshot, UnitKey, validate_id,
 };
 use super::synthetic::closure;
 
@@ -42,7 +42,7 @@ impl History {
         }
         for (&receipt, state) in &states {
             let event = &inventory.events()[&receipt];
-            validate_lineage(event, state, &states, &inventory)?;
+            validate_lineage(store, event, state, &states, &inventory)?;
         }
         Ok(Self { inventory, states })
     }
@@ -127,6 +127,9 @@ fn validate_confirmation(
     mut bodies: BTreeMap<ObjectId, StatementSnapshot>,
 ) -> Result<BTreeMap<UnitKey, StatementSnapshot>> {
     confirmation.evidence.validate()?;
+    if (confirmation.evidence.origin() == ConfirmationOrigin::Mechanical) != confirmation.mechanical.is_some() {
+        return Err(invalid("mechanical confirmation requires structured evidence"));
+    }
     let basis = &confirmation.basis;
     validate_shared(store, inventory, &basis.context, &format!("group/{}", group.group_id))?;
     for (artifact, source) in &basis.source_bases {
@@ -169,6 +172,7 @@ fn validate_confirmation(
 }
 
 fn validate_lineage(
+    store: &Store,
     event: &Event,
     state: &State,
     states: &BTreeMap<ObjectId, State>,
@@ -178,13 +182,25 @@ fn validate_lineage(
         EventKind::Update if event.parents.len() <= 1 => Ok(()),
         EventKind::Confirmation if event.parents.len() == 1 => {
             let parent = &states[event.parents.first().unwrap()];
-            let basis = &state.head.confirmation.as_ref().unwrap().basis;
+            let confirmation = state.head.confirmation.as_ref().unwrap();
+            let basis = &confirmation.basis;
             if basis.heads != event.parents
                 || basis.group_revision != state.head.revision_id
                 || basis.group_revision != parent.head.revision_id
                 || basis.last_confirmation != parent.head.confirmation_id
             {
                 return Err(invalid("confirmation basis does not match its parent"));
+            }
+            if let Some(mechanical) = &confirmation.mechanical {
+                let raw = super::rename::read_claims(store, &state.snapshots)?;
+                let claims = super::rename::claims(&state.snapshots, &raw);
+                let permitted: Vec<_> = mechanical.witness.iter().map(|entry| entry.rename.clone()).collect();
+                let regenerated = super::rename::verify(
+                    store, parent, &state.head.revision, basis, &claims, &permitted,
+                )?;
+                if regenerated.as_ref() != Ok(mechanical) || confirmation.evidence != super::rename::evidence() {
+                    return Err(invalid("invalid mechanical confirmation witness"));
+                }
             }
             Ok(())
         }

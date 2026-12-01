@@ -5,6 +5,7 @@ mod extract;
 mod identity;
 mod lex;
 mod math;
+mod rename;
 mod observe;
 mod resolve;
 mod syntax;

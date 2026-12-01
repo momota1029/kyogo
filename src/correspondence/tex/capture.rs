@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Blob, ObjectId, Record, Result, schema::{canonical_json, invalid}};
 use crate::correspondence::{
-    ArtifactKind, GroupRevision, ProofCheck, SourceBasis, StatementSnapshot, UnknownReason,
+    ArtifactKind, GroupRevision, ProofCheck, ResolvedClaim, SourceBasis, StatementSnapshot, UnknownReason,
     synthetic::{Capture, Observation, ObservedStatement},
 };
 
@@ -46,6 +46,7 @@ pub(crate) fn capture(group: &GroupRevision, base: &Path, input: &TexInput) -> R
         }
         let observed = scan(base, registration)?;
         let sources = source_text(&observed.snapshot);
+        let guard = observed.rename_guard;
         let view = observed.view;
         let basis = &view.source;
         if view.complete {
@@ -55,7 +56,7 @@ pub(crate) fn capture(group: &GroupRevision, base: &Path, input: &TexInput) -> R
             for candidate in view.candidates {
                 let Some(unit) = candidate.unit else { continue };
                 let observation = match (candidate.statement, candidate.diagnostics.first()) {
-                    (Some(statement), None) => statement_snapshot(unit.clone(), statement, registration, basis, &sources)?,
+                    (Some(statement), None) => statement_snapshot(unit.clone(), statement, registration, basis, &sources, guard)?,
                     (_, Some(issue)) => unknown(issue),
                     _ => Observation::Unknown(UnknownReason::Unsupported {
                         diagnostic: "the TeX statement could not be extracted".into(),
@@ -65,7 +66,7 @@ pub(crate) fn capture(group: &GroupRevision, base: &Path, input: &TexInput) -> R
             }
             for equation in view.equations {
                 if let Some(TexTarget::Equation { unit, local }) = &equation.target {
-                    let observation = equation_snapshot(unit.clone(), local, &equation, basis, &sources)?;
+                    let observation = equation_snapshot(unit.clone(), local, &equation, basis, &sources, guard)?;
                     capture.observations.insert(unit.clone(), observation);
                 }
             }
@@ -113,6 +114,7 @@ fn unknown(issue: &Diagnostic) -> Observation {
 struct Claim<'a> {
     locator: String,
     normalized: String,
+    resolved_claim: Option<ResolvedClaim>,
     references: BTreeMap<String, UnitKey>,
     ranges: &'a [TexRange],
     proof_fingerprint: Option<String>,
@@ -136,6 +138,7 @@ impl Claim<'_> {
             source: Record::Blob(raw.clone()).id()?,
             excerpt: raw.0.chars().take(240).collect(),
             normalized: self.normalized,
+            resolved_claim: self.resolved_claim,
             references: self.references,
             dependencies: BTreeSet::new(),
             proof_fingerprint: self.proof_fingerprint,
@@ -148,7 +151,7 @@ impl Claim<'_> {
 
 fn statement_snapshot(
     unit: UnitKey, statement: TexStatement, registration: &TexRegistration,
-    basis: &SourceBasis, sources: &BTreeMap<&str, (&str, ObjectId)>,
+    basis: &SourceBasis, sources: &BTreeMap<&str, (&str, ObjectId)>, guard: Option<ObjectId>,
 ) -> Result<Observation> {
     let mut references = BTreeMap::new();
     let title = normal(&statement.title, &registration.equation_ids, &mut references);
@@ -167,21 +170,29 @@ fn statement_snapshot(
         let proofs: Vec<_> = statement.proofs.iter().map(|proof| (proof.basis, raw(&proof.ranges, sources))).collect();
         Some(ObjectId::digest(canonical_json(&proofs)?.as_bytes()).to_string())
     };
+    let resolved_claim = match guard {
+        Some(guard) => super::rename::statement(&unit, &statement, sources, &normalized, &registration.equation_ids, guard)?,
+        None => None,
+    };
     Claim {
-        locator, normalized, references, ranges: &statement.claim_ranges,
+        locator, normalized, resolved_claim, references, ranges: &statement.claim_ranges,
         proof_fingerprint, proof_check: statement.proof_ambiguous.then_some(ProofCheck::Unknown),
     }.snapshot(unit, basis, sources)
 }
 
 fn equation_snapshot(
     unit: UnitKey, local: &str, equation: &Equation, basis: &SourceBasis,
-    sources: &BTreeMap<&str, (&str, ObjectId)>,
+    sources: &BTreeMap<&str, (&str, ObjectId)>, guard: Option<ObjectId>,
 ) -> Result<Observation> {
+    let normalized = canonical_json(&serde_json::json!({
+        "equation": local, "mode": equation.mode, "row": equation.row, "cells": equation.cells,
+    }))?;
+    let resolved_claim = match guard {
+        Some(guard) => super::rename::equation(&unit, equation, sources, &normalized, guard)?,
+        None => None,
+    };
     Claim {
-        locator: equation.label.key.clone(),
-        normalized: canonical_json(&serde_json::json!({
-            "equation": local, "mode": equation.mode, "row": equation.row, "cells": equation.cells,
-        }))?,
+        locator: equation.label.key.clone(), normalized, resolved_claim,
         references: BTreeMap::new(), ranges: &equation.ranges,
         proof_fingerprint: None, proof_check: None,
     }.snapshot(unit, basis, sources)

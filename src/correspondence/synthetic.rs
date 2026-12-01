@@ -124,6 +124,7 @@ impl Capture {
                             },
                             fragments: Vec::new(),
                             normalized: statement.normalized.clone(),
+                            resolved_claim: None,
                             references: statement.references.clone(),
                             dependencies: statement.dependencies.clone(),
                             proof_fingerprint: statement.proof_fingerprint.clone(),
@@ -159,6 +160,14 @@ impl Capture {
             }
         }
         Ok(capture)
+    }
+
+    pub fn group_closure(&self, group: &GroupRevision) -> std::result::Result<BTreeSet<UnitKey>, UnitKey> {
+        let mut units = BTreeSet::new();
+        for (_, _, member) in group.members() {
+            units.extend(self.closure(&member.unit)?);
+        }
+        Ok(units)
     }
 
     pub fn closure(&self, root: &UnitKey) -> std::result::Result<BTreeSet<UnitKey>, UnitKey> {

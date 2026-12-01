@@ -1,7 +1,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::Path, process::ExitCode};
 
 use kyogo::{Error, ObjectId, Store};
-use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, ReviewBasis, ReviewContext, SyntheticInput};
+use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, RenameOutcome, RenameReviewReason, ReviewBasis, ReviewContext, ScopedRename, SyntheticInput};
 use kyogo::correspondence::lean::{self, BuildReceipt, LeanError, LeanRegistration, LeanToolchain};
 use kyogo::correspondence::tex::{self, TexInput, TexRegistration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -16,6 +16,7 @@ Usage: kyogo [--root DIR] COMMAND
   lean-scan TOOLCHAIN_DIR BUILD.json REGISTRATION.json
   prepare GROUP REVIEW.json
   confirm GROUP OPERATION BASIS.json REVIEW.json EVIDENCE.json
+  confirm-rename GROUP OPERATION BASIS.json REVIEW.json RENAMES.json
   resolve GROUP OPERATION SELECTED_HEAD HEAD HEAD [HEAD ...]
   snapshot SNAPSHOT_ID
   verify [--domain]";
@@ -121,6 +122,19 @@ fn run(args: &[String]) -> Result<(), CliError> {
                 Review::Tex { tex, context } => domain.confirm_tex(group, operation, &expected, root, &tex, &context, &evidence)?,
             };
             output(&receipt)
+        }
+        [cmd, group, operation, basis, review, renames] if cmd == "confirm-rename" => {
+            let expected: ReviewBasis = load(basis)?;
+            let permitted: Vec<ScopedRename> = load(renames)?;
+            let outcome = match load::<Review>(review)? {
+                Review::Synthetic { .. } => RenameOutcome::NeedsReview {
+                    reason: RenameReviewReason::UnverifiedAdapter,
+                },
+                Review::Tex { tex, context } => {
+                    domain.confirm_tex_rename(group, operation, &expected, root, &tex, &context, &permitted)?
+                }
+            };
+            output(&outcome)
         }
         [cmd, group, operation, selected, expected @ ..] if cmd == "resolve" && expected.len() >= 2 => {
             output(&domain.resolve(group, operation, &heads(expected)?, selected.parse()?)?)
