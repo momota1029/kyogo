@@ -36,4 +36,6 @@ cargo run --locked --offline -- --root "$pkg" lean-scan "$toolchain" \
 - `proof` は定理と補題の右辺の原文・証明項を別々に指紋化します。`def` の値は `definition` と `definition_hash` に記録します。型と値の参照はモジュール付きで返します。ローカル依存の型と定義値を辿り、定理の証明依存は型の依存と独立に扱います。
 - `check.axioms` は Lean の `collectAxioms` による推移的な公理一覧です。`check.has_sorry` は `sorryAx` を含むことを表します。elaboration の成功と公理の採否は別の判断です。
 
+TeX と Lean の混在群にビルド証跡を登録する手順と、宣言名の機械確認で扱う範囲は [改名の機械確認](rename.md) を参照してください。
+
 Rust API は `kyogo::correspondence::lean` の `LeanToolchain::open`、`build`、`observe` です。両方のインストール済み Lean を必須として統合試験を実行するには `KYOGO_REQUIRE_LEAN=1 cargo test --locked --offline --test lean` を使います。JSON のスキーマと指紋の形式は実験段階です。

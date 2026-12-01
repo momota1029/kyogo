@@ -2,6 +2,8 @@
 
 Kyogo は固定版 tojihimo（`569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b`）で TeX 原稿を走査する。対応群には和文と英訳など、独立した TeX 成果物を登録できる。群のメンバーと役割は著者が指定し、両面の観測を読んだ人の確認を記録する。確認後の差分は各面とその参照先をそれぞれの確認時点と比較する。保存形式は引き続き実験扱いとする。
 
+確認後にラベル、マクロ、限定した数式の束縛子や用語を改名する手順は [改名の機械確認](rename.md) を参照。
+
 ## 登録と確認
 
 1. tojihimo の v3 確定マップを原稿ごとに用意する。新規原稿では固定版の `tojihimo map new MAP` と `tojihimo --base DIR patch refresh ROOT MAP PATCH` で候補を出す。確認した候補を `tojihimo patch apply MAP PATCH ID` で確定マップに反映する。
