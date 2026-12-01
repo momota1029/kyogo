@@ -1,14 +1,25 @@
-//! Experimental content-addressed records for collation.
+//! Experimental append-only storage for collation records.
 
 mod format;
+mod layout;
 mod record;
+mod store;
 
 pub use format::{FORMAT_VERSION, MAX_RECORD_BYTES};
 pub use record::{Blob, Body, BodyKind, Event, EventKind, ObjectId, Record};
+pub use store::{Inventory, Store};
 
-/// Failure to encode or decode a canonical record.
+use std::{io, path::PathBuf};
+
+/// Failure to encode, verify, or publish a store record.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("unsupported {component}: {value}")]
     Unsupported {
         component: &'static str,
@@ -16,6 +27,24 @@ pub enum Error {
     },
     #[error("invalid record: {0}")]
     Invalid(String),
+    #[error("{path}: {source}")]
+    Object {
+        path: PathBuf,
+        #[source]
+        source: Box<Error>,
+    },
+    #[error("object {0} has different bytes at its content address")]
+    AddressConflict(ObjectId),
+    #[error("event refers to missing object {0}")]
+    MissingObject(ObjectId),
+    #[error("operation ID already used by a different event: {0}")]
+    OperationReuse(String),
+    #[error("stale parents for {target}: expected {expected:?}, found {actual:?}")]
+    StaleParents {
+        target: String,
+        expected: std::collections::BTreeSet<ObjectId>,
+        actual: std::collections::BTreeSet<ObjectId>,
+    },
 }
 
 impl Error {
@@ -29,7 +58,21 @@ impl Error {
             value: value.to_string(),
         }
     }
+
+    fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
+    fn at_object(self, path: PathBuf) -> Self {
+        Self::Object {
+            path,
+            source: Box::new(self),
+        }
+    }
 }
 
-/// Result of an operation on a record.
+/// Result of a storage operation.
 pub type Result<T> = std::result::Result<T, Error>;
