@@ -6,6 +6,59 @@ use std::{
 
 use crate::{Error, Result};
 
+const PUBLICATION_TEMP_PREFIX: &str = "publish-";
+const PUBLICATION_TEMP_RANDOM_LEN: usize = 6;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod failpoint {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Step {
+        DirectoryCreated,
+        BeforeExclusiveLock,
+        ExclusiveLock,
+        TempCreated,
+        TempPartiallyWritten,
+        BeforeFileSync,
+        FileSynced,
+        BeforeLink,
+        Linked,
+        TempRemoved,
+        BeforeDirectorySync,
+        DirectorySynced,
+    }
+
+    type Hook = Box<dyn FnMut(Step, &Path) -> Result<()>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(hook: impl FnMut(Step, &Path) -> Result<()> + 'static) {
+        HOOK.with(|slot| assert!(slot.replace(Some(Box::new(hook))).is_none()));
+    }
+
+    pub(crate) fn clear() {
+        HOOK.with(|slot| slot.replace(None));
+    }
+
+    pub(super) fn active() -> bool {
+        HOOK.with(|slot| slot.borrow().is_some())
+    }
+
+    pub(super) fn hit(step: Step, path: &Path) -> Result<()> {
+        HOOK.with(|slot| match slot.borrow_mut().as_mut() {
+            Some(hook) => hook(step, path),
+            None => Ok(()),
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+use failpoint::{Step, hit};
+
 pub(crate) fn directory(path: &Path) -> Result<bool> {
     entry_type(path, |kind| kind.is_dir(), "directory")
 }
@@ -32,7 +85,11 @@ fn entry_type(
 
 pub(crate) fn ensure_directory(path: &Path) -> Result<()> {
     match fs::create_dir(path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            #[cfg(all(test, target_os = "linux"))]
+            hit(Step::DirectoryCreated, path)?;
+            Ok(())
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             directory(path)?;
             Ok(())
@@ -62,16 +119,60 @@ pub(crate) fn publish_file(path: &Path, work: &Path, bytes: &[u8]) -> Result<boo
     if regular_file(path)? {
         return Ok(false);
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(work).map_err(|e| Error::io(work, e))?;
-    temporary
-        .write_all(bytes)
-        .and_then(|()| temporary.as_file().sync_all())
-        .map_err(|e| Error::io(path, e))?;
-    match fs::hard_link(temporary.path(), path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(Error::io(path, error)),
+    let mut temporary = tempfile::Builder::new()
+        .prefix(PUBLICATION_TEMP_PREFIX)
+        .rand_bytes(PUBLICATION_TEMP_RANDOM_LEN)
+        .tempfile_in(work)
+        .map_err(|e| Error::io(work, e))?;
+    #[cfg(all(test, target_os = "linux"))]
+    let bytes = if failpoint::active() {
+        hit(Step::TempCreated, path)?;
+        let (prefix, suffix) = bytes.split_at(bytes.len() / 2);
+        temporary.write_all(prefix).map_err(|e| Error::io(path, e))?;
+        hit(Step::TempPartiallyWritten, path)?;
+        suffix
+    } else {
+        bytes
+    };
+    temporary.write_all(bytes).map_err(|e| Error::io(path, e))?;
+    #[cfg(all(test, target_os = "linux"))]
+    hit(Step::BeforeFileSync, path)?;
+    temporary.as_file().sync_all().map_err(|e| Error::io(path, e))?;
+    #[cfg(all(test, target_os = "linux"))]
+    {
+        hit(Step::FileSynced, path)?;
+        hit(Step::BeforeLink, path)?;
     }
+    let linked = match fs::hard_link(temporary.path(), path) {
+        Ok(()) => {
+            #[cfg(all(test, target_os = "linux"))]
+            hit(Step::Linked, path)?;
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(Error::io(path, error)),
+    };
+    drop(temporary);
+    #[cfg(all(test, target_os = "linux"))]
+    hit(Step::TempRemoved, path)?;
+    Ok(linked)
+}
+
+/// Removes staging names left by an interrupted writer while its lock is held.
+pub(crate) fn clean_publication_temps(work: &Path) -> Result<()> {
+    for entry in fs::read_dir(work).map_err(|e| Error::io(work, e))? {
+        let entry = entry.map_err(|e| Error::io(work, e))?;
+        let name = entry.file_name();
+        let suffix = name.to_str().and_then(|name| name.strip_prefix(PUBLICATION_TEMP_PREFIX));
+        if suffix.is_some_and(|suffix| {
+            suffix.len() == PUBLICATION_TEMP_RANDOM_LEN
+                && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        }) && entry.file_type().map_err(|e| Error::io(entry.path(), e))?.is_file()
+        {
+            fs::remove_file(entry.path()).map_err(|e| Error::io(entry.path(), e))?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn lock(path: &Path, exclusive: bool) -> Result<Option<File>> {
@@ -87,19 +188,27 @@ pub(crate) fn lock(path: &Path, exclusive: bool) -> Result<Option<File>> {
         .open(path)
         .map_err(|error| Error::io(path, error))?;
     if exclusive {
-        file.lock()
+        #[cfg(all(test, target_os = "linux"))]
+        hit(Step::BeforeExclusiveLock, path)?;
+        file.lock().map_err(|error| Error::io(path, error))?;
+        #[cfg(all(test, target_os = "linux"))]
+        hit(Step::ExclusiveLock, path)?;
     } else {
-        file.lock_shared()
+        file.lock_shared().map_err(|error| Error::io(path, error))?;
     }
-    .map_err(|error| Error::io(path, error))?;
     Ok(Some(file))
 }
 
 #[cfg(unix)]
 pub(crate) fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(all(test, target_os = "linux"))]
+    hit(Step::BeforeDirectorySync, path)?;
     File::open(path)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| Error::io(path, error))
+        .map_err(|error| Error::io(path, error))?;
+    #[cfg(all(test, target_os = "linux"))]
+    hit(Step::DirectorySynced, path)?;
+    Ok(())
 }
 
 #[cfg(not(unix))]

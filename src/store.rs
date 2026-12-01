@@ -14,12 +14,6 @@ const WORK_IGNORE: &[u8] = b"*\n";
 const GIT_ATTRIBUTES: &[u8] = b".gitattributes -text -ident !filter !working-tree-encoding\n\
 objects/** -text diff -merge -ident !filter !working-tree-encoding\n";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Publication {
-    Bodies,
-    Event,
-}
-
 /// Limits on the number and canonical byte total of unique stored objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoreLimits {
@@ -314,11 +308,11 @@ impl Store {
         {
             return Err(Error::SchemaRequired(event.target.clone()));
         }
-        self.commit_with(event, batch, Generation::WRITE, |_| {})
+        self.commit_with(event, batch, Generation::WRITE)
     }
 
     pub(crate) fn commit_schema(&self, event: &Event, batch: &CommitBatch<'_>) -> Result<ObjectId> {
-        self.commit_with(event, batch, Generation::SCHEMA, |_| {})
+        self.commit_with(event, batch, Generation::SCHEMA)
     }
 
     fn commit_with(
@@ -326,7 +320,6 @@ impl Store {
         event: &Event,
         batch: &CommitBatch<'_>,
         generation: Generation,
-        after_publish: impl Fn(Publication),
     ) -> Result<ObjectId> {
         let _lock = self.exclusive_lock()?;
         let inventory = self.scan(None)?;
@@ -391,11 +384,9 @@ impl Store {
         for object in blobs.values().chain(bodies.values()) {
             self.publish(object)?;
         }
-        after_publish(Publication::Bodies);
         // A receipt from another generation already exists at its original address.
         if prior.is_none_or(|id| id == encoded.id) {
             self.publish(&encoded)?;
-            after_publish(Publication::Event);
         }
         Ok(prior.unwrap_or(encoded.id))
     }
@@ -445,6 +436,8 @@ impl Store {
         layout::ensure_directory(&self.root)?;
         let work = self.work_path();
         layout::ensure_directory(&work)?;
+        let lock = layout::lock(&work.join("lock"), true)?.unwrap();
+        layout::clean_publication_temps(&work)?;
         let ignore = work.join(".gitignore");
         if !layout::publish_file(&ignore, &work, WORK_IGNORE)?
             && layout::read_file(&ignore, WORK_IGNORE.len())? != WORK_IGNORE
@@ -455,7 +448,7 @@ impl Store {
             )));
         }
         layout::sync_directory(&work)?;
-        Ok(layout::lock(&work.join("lock"), true)?.unwrap())
+        Ok(lock)
     }
 
     fn publish(&self, encoded: &Encoded) -> Result<()> {
@@ -589,10 +582,12 @@ fn read_object(path: &Path, generation: Generation, id: ObjectId) -> Result<(Rec
         .map_err(|error| error.at_object(path.to_path_buf()))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "store/crash_tests.rs"]
+mod crash_tests;
+
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, exit};
-
     use super::*;
     use crate::{BodyKind, EventKind};
 
@@ -614,64 +609,6 @@ mod tests {
             bodies: [Record::Body(body.clone()).id().unwrap()].into(),
         };
         (body, event)
-    }
-
-    #[test]
-    fn publication_child() {
-        let Some(path) = std::env::var_os("KYOGO_TEST_REPO") else {
-            return;
-        };
-        let stop_at = match std::env::var("KYOGO_TEST_STOP").unwrap().as_str() {
-            "bodies" => Publication::Bodies,
-            "event" => Publication::Event,
-            _ => panic!("unknown publication point"),
-        };
-        let (body, event) = request();
-        Store::new(path)
-            .commit_with(&event, &CommitBatch { bodies: &[body], ..CommitBatch::default() }, Generation::WRITE, |point| {
-                if point == stop_at {
-                    exit(71);
-                }
-            })
-            .unwrap();
-        panic!("process did not stop");
-    }
-
-    #[test]
-    fn recovers_after_process_exit_at_both_publication_points() {
-        let (body, event) = request();
-        let id = Record::Event(event.clone()).id().unwrap();
-        let body_id = *event.bodies.first().unwrap();
-
-        for point in ["bodies", "event"] {
-            let repo = tempfile::tempdir().unwrap();
-            let store = Store::new(repo.path());
-            let child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "store::tests::publication_child"])
-                .env("KYOGO_TEST_REPO", repo.path())
-                .env("KYOGO_TEST_STOP", point)
-                .output()
-                .unwrap();
-            assert_eq!(child.status.code(), Some(71), "{child:?}");
-
-            let interrupted = store.verify().unwrap();
-            assert!(interrupted.objects().contains(&body_id));
-            if point == "bodies" {
-                assert!(interrupted.events().is_empty());
-                assert!(interrupted.reachable_bodies().is_empty());
-            } else {
-                assert_eq!(interrupted.heads(&event.target), [id].into());
-                assert_eq!(interrupted.reachable_bodies(), [body_id].into());
-            }
-
-            assert_eq!(
-                store.commit(&event, std::slice::from_ref(&body)).unwrap(),
-                id
-            );
-            let replayed = store.verify().unwrap();
-            assert_eq!(replayed.events(), &[(id, event.clone())].into());
-            assert_eq!(replayed.objects(), &[body_id, id].into());
-        }
     }
 
     #[test]
