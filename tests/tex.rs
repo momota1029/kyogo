@@ -432,6 +432,30 @@ fn saved_split_and_merge_cannot_establish_identity_continuity() {
 }
 
 #[test]
+fn claim_bytes_keep_nested_include_order_and_original_line_endings() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let main = "\\begin{theorem}前\\input{parts/outer}後\\end{theorem}";
+    let outer = "甲\r\n\\input{parts/inner}乙";
+    let inner = "λ😀";
+    put(base, "main.tex", main);
+    put(base, "parts/outer.tex", outer);
+    put(base, "parts/inner.tex", inner);
+    let mut input = registration("paper", "main.tex");
+    confirm_ids(base, &mut input);
+
+    let view = observe(base, &input).unwrap();
+    assert!(view.complete, "{:?}", diagnostics(&view));
+    assert!(diagnostics(&view).is_empty());
+    let statement = view.candidates[0].statement.as_ref().unwrap();
+    assert_eq!(raw(base, &statement.body_ranges), "前甲\r\nλ😀乙後");
+    let mut files: Vec<_> = statement.body_ranges.iter().map(|range| range.span.path.as_str()).collect();
+    files.dedup();
+    assert_eq!(files, ["main.tex", "parts/outer.tex", "parts/inner.tex", "parts/outer.tex", "main.tex"]);
+    assert!(statement.body_ranges.windows(2).all(|pair| pair[0].traversal < pair[1].traversal));
+}
+
+#[test]
 fn command_arguments_cannot_be_assembled_at_an_input_seam() {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path();
