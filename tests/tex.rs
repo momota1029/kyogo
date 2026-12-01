@@ -203,7 +203,7 @@ fn translation_group_replays_claims_and_diffs_each_side_and_its_dependencies() {
     use kyogo::{Error, Store};
     use kyogo::correspondence::{
         ArtifactKind, Correspondence, Evidence, GroupRevision, Member, ProofCheck,
-        ReviewContext, Side, StatusKind, UnknownReason,
+        ReviewContext, ReviewSources, Side, StatusKind, UnknownReason,
         tex::TexInput,
     };
 
@@ -296,6 +296,9 @@ fn translation_group_replays_claims_and_diffs_each_side_and_its_dependencies() {
     assert_eq!(proof_diff.kind, StatusKind::Confirmed);
     assert!(proof_diff.proof_changes.is_empty());
     assert_eq!(proof_diff.proof_checks["ja-claim"], ProofCheck::Unknown);
+    let sources = ReviewSources { tex: Some(input.clone()), ..ReviewSources::default() };
+    let native_status = correspondence.status_sources("bounds", base, &sources, &context).unwrap();
+    assert_eq!(native_status.heads[&receipt].diff, proof_diff);
     assert!(diagnostics(&observe(base, &ja).unwrap()).contains(&("proof_attribution", DiagnosticKind::Ambiguous)));
     let proof_unknown = JA[2].1.replace("第一の式から従う。", r"See \ref{thm:missing}.");
     put(base, JA[2].0, &proof_unknown);

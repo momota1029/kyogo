@@ -95,7 +95,7 @@ pub(super) fn diff(state: &State, input: &super::ReviewInput<'_>, context: &Revi
         let Some(confirmation) = confirmation else {
             continue;
         };
-        let proof_unobserved = matches!(input, super::ReviewInput::Tex { .. })
+        let proof_unobserved = matches!(input, super::ReviewInput::Tex { .. } | super::ReviewInput::Sources { .. })
             && snapshot.proof_check == Some(ProofCheck::Unknown);
         if !proof_unobserved && state.snapshots[&member.unit].proof_fingerprint != snapshot.proof_fingerprint {
             diff.proof_changes.insert(id.clone());
