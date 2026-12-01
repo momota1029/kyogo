@@ -33,13 +33,16 @@ use model::validate_id;
 use synthetic::{Capture, Observation};
 use tex::TexInput;
 
-enum ReviewInput<'a> {
+/// Source observations used by the guarded correspondence operations.
+pub enum ReviewObservation<'a> {
     Synthetic(&'a SyntheticInput),
     Tex { base: &'a Path, input: &'a TexInput },
     Sources { base: &'a Path, input: &'a ReviewSources },
 }
 
-impl ReviewInput<'_> {
+use ReviewObservation as ReviewInput;
+
+impl ReviewObservation<'_> {
     fn capture(&self, group: &GroupRevision) -> Result<Capture> {
         match self {
             Self::Synthetic(input) => Capture::new(group, input),
@@ -232,8 +235,8 @@ impl<'a> Correspondence<'a> {
             return Err(invalid("cannot confirm a retired group"));
         }
         evidence.validate()?;
-        if evidence.origin() == ConfirmationOrigin::Mechanical {
-            return Err(invalid("mechanical evidence must come from rename verification"));
+        if matches!(evidence.origin(), ConfirmationOrigin::Mechanical | ConfirmationOrigin::Model) {
+            return Err(invalid("mechanical and model evidence require the corresponding verification operation"));
         }
         validate_shared(self.store, &history.inventory, context, &target)?;
         let capture = input.capture(revision)?;
@@ -244,12 +247,13 @@ impl<'a> Correspondence<'a> {
         let units = capture.group_closure(revision).map_err(|unit| Error::IncompleteObservation {
             group: group.into(), artifact: unit.artifact, unit: unit.unit,
         })?;
-        self.publish_confirmation(operation, revision, basis, evidence.clone(), None, &capture, units)
+        self.publish_confirmation(operation, revision, basis, evidence.clone(), None, None, &capture, units, BTreeMap::new())
     }
 
     fn publish_confirmation(
         &self, operation: &str, revision: &GroupRevision, basis: ReviewBasis, evidence: Evidence,
-        mechanical: Option<MechanicalEvidence>, capture: &Capture, units: BTreeSet<UnitKey>,
+        mechanical: Option<MechanicalEvidence>, review: Option<review::ReviewEvidence>,
+        capture: &Capture, units: BTreeSet<UnitKey>, guards: BTreeMap<String, BTreeSet<ObjectId>>,
     ) -> Result<ObjectId> {
         let mut records = Staged::default();
         records.add(revision)?;
@@ -264,8 +268,9 @@ impl<'a> Correspondence<'a> {
         }
         let members = revision.members().map(|(_, id, member)| (id.clone(), ids[&member.unit])).collect();
         let parents = basis.heads.clone();
-        let shared = basis.context.shared_heads.clone();
-        records.add(&Confirmation { basis, evidence, mechanical, members, snapshots })?;
+        let mut shared = basis.context.shared_heads.clone();
+        shared.extend(guards);
+        records.add(&Confirmation { basis, evidence, mechanical, review, members, snapshots })?;
         self.publish(operation, &revision.group_id, EventKind::Confirmation, &parents, records, shared)
     }
 
@@ -342,7 +347,7 @@ impl<'a> Correspondence<'a> {
             Err(reason) => return needs(reason),
         };
         let evidence = rename::evidence();
-        match self.publish_confirmation(operation, revision, current, evidence, Some(mechanical), &capture, units) {
+        match self.publish_confirmation(operation, revision, current, evidence, Some(mechanical), None, &capture, units, BTreeMap::new()) {
             Ok(receipt) => Ok(RenameOutcome::Confirmed { receipt }),
             Err(Error::StaleParents { .. }) => needs(ReviewBasisChanged),
             Err(error) => Err(error),
@@ -378,10 +383,17 @@ impl<'a> Correspondence<'a> {
         staged: Staged,
         expected_heads: BTreeMap<String, BTreeSet<ObjectId>>,
     ) -> Result<ObjectId> {
+        self.publish_target(operation, target(group)?, kind, parents, staged, expected_heads)
+    }
+
+    fn publish_target(
+        &self, operation: &str, target: String, kind: EventKind, parents: &BTreeSet<ObjectId>,
+        staged: Staged, expected_heads: BTreeMap<String, BTreeSet<ObjectId>>,
+    ) -> Result<ObjectId> {
         validate_id("operation", operation)?;
         let event = Event {
             kind,
-            target: target(group)?,
+            target,
             operation_id: operation.into(),
             parents: parents.clone(),
             bodies: staged.bodies.keys().copied().collect(),

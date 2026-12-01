@@ -8,6 +8,7 @@ use super::model::{
     Confirmation, ConfirmationOrigin, GroupRevision, Resolution, ReviewContext, StatementSnapshot, UnitKey, validate_id,
 };
 use super::synthetic::closure;
+use super::review::{self, ReviewJournalEntry};
 
 /// Replayed data at an event, including any confirmation made by that event.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -28,23 +29,44 @@ pub(crate) struct State {
 pub(crate) struct History {
     pub inventory: Inventory,
     pub states: BTreeMap<ObjectId, State>,
+    pub reviews: BTreeMap<ObjectId, ReviewJournalEntry>,
 }
 
 impl History {
     pub fn read(store: &Store) -> Result<Self> {
         let inventory = store.verify()?;
         let mut states = BTreeMap::new();
+        let mut reviews = BTreeMap::new();
         for (&receipt, event) in inventory.events() {
-            if event.target.starts_with("group/") || inventory.is_schema(receipt) {
+            if event.target.starts_with("review/") {
+                reviews.insert(receipt, review::read_journal(store, &inventory, receipt, event)?);
+            } else if event.target.starts_with("group/") || inventory.is_schema(receipt) {
                 let state = read_state(store, &inventory, receipt, event)?;
                 states.insert(receipt, state);
             }
         }
-        for (&receipt, state) in &states {
-            let event = &inventory.events()[&receipt];
-            validate_lineage(store, event, state, &states, &inventory)?;
+        let history = Self { inventory, states, reviews };
+        for (&receipt, entry) in &history.reviews {
+            review::validate_journal(store, &history.inventory, &history.inventory.events()[&receipt], entry,
+                &history.states, &history.reviews)?;
         }
-        Ok(Self { inventory, states })
+        for (&receipt, state) in &history.states {
+            validate_lineage(store, &history.inventory.events()[&receipt], state, &history)?;
+        }
+        Ok(history)
+    }
+
+    pub fn previous_confirmation(&self, mut receipt: ObjectId) -> Option<&State> {
+        loop {
+            let state = &self.states[&receipt];
+            if state.head.confirmation.is_some() {
+                return Some(state);
+            }
+            receipt = match &state.head.resolution {
+                Some(resolution) => resolution.selected_head,
+                None => *self.inventory.events()[&receipt].parents.first()?,
+            };
+        }
     }
 
     pub fn state(&self, group_id: &str, receipt: ObjectId) -> Result<&State> {
@@ -175,9 +197,10 @@ fn validate_lineage(
     store: &Store,
     event: &Event,
     state: &State,
-    states: &BTreeMap<ObjectId, State>,
-    inventory: &Inventory,
+    history: &History,
 ) -> Result<()> {
+    let states = &history.states;
+    let inventory = &history.inventory;
     match event.kind {
         EventKind::Update if event.parents.len() <= 1 => Ok(()),
         EventKind::Confirmation if event.parents.len() == 1 => {
@@ -202,7 +225,8 @@ fn validate_lineage(
                     return Err(invalid("invalid mechanical confirmation witness"));
                 }
             }
-            Ok(())
+            review::validate_confirmation_review(store, &state.head.revision, confirmation, &state.snapshots,
+                history.previous_confirmation(*event.parents.first().unwrap()), &history.reviews)
         }
         EventKind::Resolution if event.parents.len() >= 2 => {
             let selected = state.head.resolution.as_ref().unwrap().selected_head;

@@ -40,12 +40,19 @@ pub struct ReviewRequestV1 {
     pub payload_digest: ObjectId,
     pub reason: ReviewReason,
     pub task_policy: TaskPolicy,
+    #[serde(deserialize_with = "unique_map")]
     pub sides: BTreeMap<String, SideInput>,
+    #[serde(deserialize_with = "unique_map")]
+    pub removed_members: BTreeMap<String, RemovedMember>,
+    #[serde(deserialize_with = "unique_map")]
     pub excerpts: BTreeMap<String, Excerpt>,
+    #[serde(deserialize_with = "unique_map")]
     pub diffs: BTreeMap<String, ClaimDiff>,
     pub symbols: Vec<ScopedSymbolEntry>,
     pub glossary: Vec<ScopedGlossaryEntry>,
+    #[serde(deserialize_with = "unique_map")]
     pub mechanical_checks: BTreeMap<String, MechanicalCheck>,
+    #[serde(deserialize_with = "unique_map")]
     pub obligations: BTreeMap<String, Obligation>,
 }
 
@@ -54,7 +61,16 @@ pub struct ReviewRequestV1 {
 pub struct SideInput {
     pub kind: ArtifactKind,
     pub language: Option<String>,
+    #[serde(deserialize_with = "unique_map")]
     pub members: BTreeMap<String, MemberInput>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemovedMember {
+    pub side: String,
+    pub identity: UnitKey,
+    pub previous: SnapshotRef,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -329,6 +329,8 @@ pub struct Confirmation {
     pub evidence: Evidence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<MechanicalEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<super::review::ReviewEvidence>,
     pub members: BTreeMap<String, ObjectId>,
     pub snapshots: BTreeMap<String, BTreeMap<String, ObjectId>>,
 }

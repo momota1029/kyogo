@@ -88,6 +88,10 @@ impl Inventory {
             .collect()
     }
 
+    pub(crate) fn operation(&self, id: &str) -> Option<ObjectId> {
+        self.operations.get(id).copied()
+    }
+
     pub(crate) fn is_schema(&self, id: ObjectId) -> bool {
         self.schema_objects.contains(&id)
     }
@@ -304,7 +308,7 @@ impl Store {
     /// the blobs, bodies, and one event in that order. An identical retry returns
     /// its original receipt even if the guarded targets have since advanced.
     pub fn commit_batch(&self, event: &Event, batch: &CommitBatch<'_>) -> Result<ObjectId> {
-        if event.target.starts_with("group/") {
+        if event.target.starts_with("group/") || event.target.starts_with("review/") {
             return Err(Error::SchemaRequired(event.target.clone()));
         }
         self.commit_with(event, batch, Generation::WRITE, |_| {})
