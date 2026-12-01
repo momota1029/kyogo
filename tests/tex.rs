@@ -470,6 +470,33 @@ fn literal_includes_stay_inside_the_registration_boundary() {
 }
 
 #[test]
+fn unnumbered_theorem_label_does_not_resolve_to_the_theorem() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let source = r"\documentclass{article}
+\usepackage{amsmath,amsthm}
+\newtheorem*{theorem}{Conjecture}
+\begin{document}
+\begin{equation}x=1\label{eq:prior}\end{equation}
+\begin{theorem}\label{thm:claim}A claim.\end{theorem}
+See \ref{thm:claim}.
+\end{document}";
+    put(base, "main.tex", source);
+    let mut registration = registration("paper", "main.tex");
+    registration.equation_ids.insert("eq:prior".into(), "prior".into());
+    confirm_ids(base, &mut registration);
+
+    let view = observe(base, &registration).unwrap();
+    let candidate = &view.candidates[0];
+    assert!(candidate.unit.is_some());
+    let diagnostic = candidate.diagnostics.iter()
+        .find(|diagnostic| diagnostic.code == "unnumbered_theorem_label").unwrap();
+    assert_eq!(diagnostic.kind, DiagnosticKind::Unsupported);
+    assert_eq!(raw(base, &diagnostic.ranges), r"\label{thm:claim}");
+    assert!(diagnostics(&view).contains(&("unconfirmed_target", DiagnosticKind::Ambiguous)));
+}
+
+#[test]
 fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
     use kyogo::{Store, correspondence::{
         ArtifactKind, ConfirmationOrigin, Correspondence, Evidence, GroupRevision, Member,
@@ -531,6 +558,8 @@ fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
         assert_eq!(domain.heads("bounds").unwrap(), [prior].into());
     };
     for text in [
+        renamed.replace(r"\newtheorem{lemma}", r"\newtheorem*{lemma}"), // unnumbered theorem
+        renamed.replace(r"\newtheorem{lemma}{Lemma}", r"\newtheorem{lemma}{Conjecture}"),
         renamed.replace("b+1", "b+2"),                         // dependency definition
         renamed.replace("For each", "For some"),               // quantification
         renamed.replace("suppose", "do not suppose"),          // negation

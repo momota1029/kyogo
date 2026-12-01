@@ -233,6 +233,7 @@ pub(super) fn equation(
 /// A whole document guard catches references retargeted outside the compared closure.
 pub(super) fn coverage(
     view: &super::TexObservation, outside: &[TexNode], registration: &super::TexRegistration,
+    declarations: &BTreeMap<String, super::extract::TheoremDeclaration>,
 ) -> Result<Option<ObjectId>> {
     if !view.complete || !view.proof_diagnostics.is_empty() || !view.ambiguous_ids.is_empty()
         || view.candidates.iter().any(|candidate| {
@@ -265,7 +266,7 @@ pub(super) fn coverage(
     }).collect();
     let equations: std::collections::BTreeSet<_> = registration.equation_ids.values().collect();
     let citations: std::collections::BTreeSet<_> = registration.citation_ids.values().collect();
-    let shape = canonical_json(&(document_refs, units, equations, citations))?;
+    let shape = canonical_json(&(document_refs, units, equations, citations, declarations))?;
     Ok(Some(ObjectId::digest(shape.as_bytes())))
 }
 

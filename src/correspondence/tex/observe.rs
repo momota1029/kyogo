@@ -203,9 +203,19 @@ pub(super) fn scan(base: &Path, registration: &TexRegistration) -> Result<Observ
     }
 
     let mut resolver = Resolver::new(registration);
-    for candidate in &view.candidates {
+    for candidate in &mut view.candidates {
         if let Some(statement) = &candidate.statement {
-            resolver.statement(&statement.labels, candidate.unit.as_ref());
+            let unnumbered = document.environments.get(&statement.environment)
+                .is_some_and(|declaration| !declaration.numbered);
+            if unnumbered && !statement.labels.is_empty() {
+                candidate.diagnostics.push(Diagnostic::new(
+                    DiagnosticKind::Unsupported, "unnumbered_theorem_label",
+                    "a label in an unnumbered theorem may refer to an earlier counter",
+                    statement.labels.iter().flat_map(|label| label.ranges.clone()).collect(),
+                ));
+            }
+            let target = if unnumbered { None } else { candidate.unit.as_ref() };
+            resolver.statement(&statement.labels, target);
             resolver.formulas(&statement.title);
             resolver.formulas(&statement.body);
         }
@@ -241,7 +251,7 @@ pub(super) fn scan(base: &Path, registration: &TexRegistration) -> Result<Observ
     } else {
         view.ambiguous_ids.extend(deleted);
     }
-    let rename_guard = super::rename::coverage(&view, &outside, registration)?;
+    let rename_guard = super::rename::coverage(&view, &outside, registration, &document.environments)?;
     Ok(Observed { view, snapshot, rename_guard })
 }
 

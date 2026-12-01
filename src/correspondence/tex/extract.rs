@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, ops::Range};
+use std::{collections::BTreeMap, ops::Range};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,10 +44,16 @@ pub(super) struct ExternalProof {
     pub ranges: Vec<TexRange>,
 }
 
+#[derive(Serialize)]
+pub(super) struct TheoremDeclaration {
+    pub numbered: bool,
+    heading: String,
+}
+
 #[derive(Default)]
 pub(super) struct Document {
     macros: Macros,
-    environments: BTreeSet<String>,
+    pub environments: BTreeMap<String, TheoremDeclaration>,
     body: bool,
     open: bool,
     closed: bool,
@@ -60,7 +66,7 @@ impl Document {
         self.start_body(&cursor)?;
         let environment = cursor.environment("begin")?;
         if !matches!(environment.as_str(), "theorem" | "lemma" | "definition")
-            && !self.environments.contains(&environment)
+            && !self.environments.contains_key(&environment)
         {
             return Err(cursor.error("statement_environment", format!("unregistered theorem environment {environment}")));
         }
@@ -207,14 +213,16 @@ impl Document {
                 }
             }
             Kind::Command("newtheorem") => {
-                cursor.eat(Kind::Character('*'));
+                cursor.skip_local();
+                let numbered = !cursor.eat(Kind::Character('*'));
                 let env = cursor.literal(|ch| ch.is_ascii_alphabetic())?;
                 if matches!(env.as_str(), "document" | "proof" | "equation" | "align")
-                    || !self.environments.insert(env)
+                    || self.environments.contains_key(&env)
                 {
                     return Err(cursor.error("statement_environment", "reserved or repeated theorem environment"));
                 }
-                plain_group(cursor)?;
+                let heading = plain_group(cursor)?;
+                self.environments.insert(env, TheoremDeclaration { numbered, heading });
             }
             Kind::Command("newcommand") => {
                 cursor.skip();
@@ -245,16 +253,21 @@ impl Document {
     }
 }
 
-fn plain_group(cursor: &mut Cursor<'_, '_>) -> Result<(), Diagnostic> {
+fn plain_group(cursor: &mut Cursor<'_, '_>) -> Result<String, Diagnostic> {
     cursor.skip_local();
     cursor.expect(Kind::Character('{'), "literal_text")?;
+    let mut text = String::new();
     while matches!(cursor.peek(), Some(Kind::Space | Kind::Comment))
         || matches!(cursor.peek(), Some(Kind::Character(ch)) if !ch.is_control()
             && !matches!(ch, '{' | '}' | '#' | '&' | '^' | '_' | '~' | '$'))
     {
+        if cursor.peek() != Some(Kind::Comment) {
+            text.push_str(cursor.input.tokens[cursor.index].text);
+        }
         cursor.bump();
     }
-    cursor.expect(Kind::Character('}'), "literal_text")
+    cursor.expect(Kind::Character('}'), "literal_text")?;
+    Ok(text.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 fn title(cursor: &mut Cursor<'_, '_>, macros: &Macros) -> Result<Vec<TexNode>, Diagnostic> {
