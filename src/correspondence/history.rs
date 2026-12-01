@@ -38,7 +38,9 @@ impl History {
         let mut states = BTreeMap::new();
         let mut reviews = BTreeMap::new();
         for (&receipt, event) in inventory.events() {
-            if event.target.starts_with("review/") {
+            if event.target.starts_with(crate::migration::PREFIX) {
+                crate::migration::decode(store, &inventory, receipt, event)?;
+            } else if event.target.starts_with("review/") {
                 reviews.insert(receipt, review::read_journal(store, &inventory, receipt, event)?);
             } else if event.target.starts_with("group/") || inventory.is_schema(receipt) {
                 let state = read_state(store, &inventory, receipt, event)?;

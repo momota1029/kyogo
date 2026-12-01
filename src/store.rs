@@ -308,7 +308,10 @@ impl Store {
     /// the blobs, bodies, and one event in that order. An identical retry returns
     /// its original receipt even if the guarded targets have since advanced.
     pub fn commit_batch(&self, event: &Event, batch: &CommitBatch<'_>) -> Result<ObjectId> {
-        if event.target.starts_with("group/") || event.target.starts_with("review/") {
+        if event.target.starts_with("group/")
+            || event.target.starts_with("review/")
+            || event.target.starts_with(crate::migration::PREFIX)
+        {
             return Err(Error::SchemaRequired(event.target.clone()));
         }
         self.commit_with(event, batch, Generation::WRITE, |_| {})

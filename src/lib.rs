@@ -1,6 +1,7 @@
 //! Experimental append-only storage for collation records.
 
 pub mod correspondence;
+pub mod migration;
 
 mod format;
 mod layout;

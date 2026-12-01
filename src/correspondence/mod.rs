@@ -11,6 +11,7 @@ mod synthetic;
 pub mod tex;
 
 pub use history::GroupHead;
+pub(crate) use model::validate_id;
 pub use lean::{LeanReviewInput, ReviewSources};
 pub use model::{
     AdapterProfile, ArtifactKind, Confirmation, ConfirmationOrigin, Evidence, GroupRevision, Member, ProofCheck,
@@ -29,7 +30,6 @@ use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 use crate::{Blob, Body, CommitBatch, Error, Event, EventKind, ObjectId, Record, Result, Store};
 use crate::schema::{self, Payload, invalid};
 use history::{History, State, read_blob, validate_shared};
-use model::validate_id;
 use synthetic::{Capture, Observation};
 use tex::TexInput;
 

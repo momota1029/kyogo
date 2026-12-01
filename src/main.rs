@@ -1,6 +1,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, env, fs, io::Read, path::Path, process::ExitCode};
 
-use kyogo::{Error, ObjectId, Store};
+use kyogo::{Error, MAX_RECORD_BYTES, ObjectId, Store};
+use kyogo::migration::{self, V3State};
 use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, RenameOutcome, RenameReviewReason, ReviewBasis, ReviewContext, ReviewObservation, ReviewSources, ScopedRename, SyntheticInput};
 use kyogo::correspondence::lean::{self, BuildReceipt, LeanError, LeanRegistration, LeanToolchain};
 use kyogo::correspondence::tex::{self, TexInput, TexRegistration};
@@ -14,6 +15,8 @@ Usage: kyogo [--root DIR] COMMAND
   status GROUP REVIEW.json
   diff GROUP REVIEW.json
   tex-scan REGISTRATION.json
+  import-tojihimo-v3 ARTIFACT OPERATION MAP.json PATCH.json [HEAD ...]
+  read-tojihimo-v3 RECEIPT
   lean-build TOOLCHAIN_DIR
   lean-scan TOOLCHAIN_DIR BUILD.json REGISTRATION.json
   prepare GROUP REVIEW.json
@@ -200,6 +203,16 @@ fn run(args: &[String]) -> Result<(), CliError> {
         [cmd] if cmd == "review-history" => output(&domain.review_history()?),
         [cmd, group, operation, selected, expected @ ..] if cmd == "resolve" && expected.len() >= 2 => {
             output(&domain.resolve(group, operation, &heads(expected)?, selected.parse()?)?)
+        }
+        [cmd, artifact, operation, map, patch, expected @ ..] if cmd == "import-tojihimo-v3" => {
+            let source = V3State {
+                map: load_bounded(map, MAX_RECORD_BYTES)?,
+                patch: load_bounded(patch, MAX_RECORD_BYTES)?,
+            };
+            output(&migration::import_v3(&store, artifact, operation, &heads(expected)?, &source)?)
+        }
+        [cmd, receipt] if cmd == "read-tojihimo-v3" => {
+            output(&migration::read_v3(&store, receipt.parse()?)?)
         }
         [cmd, id] if cmd == "snapshot" => {
             let (snapshot, raw) = domain.snapshot(id.parse()?)?;
