@@ -351,6 +351,49 @@ fn git_union_above_the_default_limit_remains_readable_and_resolvable() {
     assert_eq!(verified.objects().len(), expanded.max_records);
 }
 
+#[test]
+fn merged_byte_capacity_counts_a_shared_unpublished_blob_once() {
+    let scratch = tempfile::tempdir().unwrap();
+    let left = scratch.path().join("left");
+    let right = scratch.path().join("right");
+    fs::create_dir(&left).unwrap();
+    git(&left, &["init", "-q", "-b", "left"]);
+
+    let shared = Blob("共有\r\n".into());
+    let store = Store::new(&left);
+    let shared_id = store.put_blob(&shared).unwrap();
+    let shared_bytes = store.verify().unwrap().total_bytes();
+    git(&left, &["add", "--", ".kyogo"]);
+    git(&left, &["commit", "-qm", "shared blob"]);
+    git(&left, &["worktree", "add", "-qb", "right", right.to_str().unwrap()]);
+
+    let mut sizes = Vec::new();
+    for (repo, text) in [(&left, "左側"), (&right, "右側の別の本文")] {
+        let branch = Store::new(repo);
+        branch.put_blob(&Blob(text.into())).unwrap();
+        sizes.push(branch.verify().unwrap().total_bytes());
+        git(repo, &["add", "--", ".kyogo"]);
+        git(repo, &["commit", "-qm", "branch blob"]);
+    }
+    let branch_limit = StoreLimits { max_records: 3, max_bytes: *sizes.iter().max().unwrap() };
+    for repo in [&left, &right] {
+        assert_eq!(Store::new(repo).verify_with_limits(branch_limit).unwrap().objects().len(), 2);
+    }
+
+    git(&left, &["merge", "--no-ff", "right", "-m", "union"]);
+    let union_bytes = sizes.iter().sum::<u64>() - shared_bytes;
+    assert!(matches!(
+        store.verify_with_limits(branch_limit),
+        Err(Error::CapacityExceeded { operation: "verify", records: 3, bytes, .. }) if bytes == union_bytes
+    ));
+    let exact = StoreLimits { max_bytes: union_bytes, ..branch_limit };
+    let verified = store.verify_with_limits(exact).unwrap();
+    assert_eq!(verified.total_bytes(), exact.max_bytes);
+    assert!(verified.reachable_blobs().is_empty());
+    assert_eq!(store.with_write_limits(branch_limit).put_blob(&shared).unwrap(), shared_id);
+    assert!(git(&left, &["status", "--porcelain"]).is_empty());
+}
+
 fn install_frozen_records(repo: &Path) {
     use sha2::{Digest, Sha256};
 

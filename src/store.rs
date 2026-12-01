@@ -768,6 +768,25 @@ mod tests {
     }
 
     #[test]
+    fn zero_capacity_accepts_an_empty_store_and_rejects_the_first_object() {
+        let repo = tempfile::tempdir().unwrap();
+        let limits = StoreLimits { max_records: 0, max_bytes: 0 };
+        let store = Store::new(repo.path()).with_write_limits(limits);
+        let blob = Blob("".into());
+        let encoded = Record::Blob(blob.clone());
+        let bytes = encoded.canonical_bytes().unwrap().len() as u64;
+
+        assert_eq!(store.verify_with_limits(limits).unwrap().total_bytes(), 0);
+        assert!(matches!(
+            store.put_blob(&blob),
+            Err(Error::CapacityExceeded { operation: "write", records: 1, bytes: actual, .. })
+                if actual == bytes
+        ));
+        assert!(!store.object_path(encoded.id().unwrap()).exists());
+        assert!(store.verify_with_limits(limits).unwrap().objects().is_empty());
+    }
+
+    #[test]
     fn verifies_references_and_returns_original_receipt_after_advancement() {
         let repo = tempfile::tempdir().unwrap();
         let store = Store::new(repo.path());
