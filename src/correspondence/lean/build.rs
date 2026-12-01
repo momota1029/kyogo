@@ -92,6 +92,10 @@ pub struct BuildReceipt {
 }
 
 impl BuildReceipt {
+    pub(super) fn toolchain_fingerprint(&self) -> String {
+        format!("{}:{}:{}:{}", self.version, self.commit, self.lean, self.lake)
+    }
+
     /// Returns paths relative to the build's Lean library directory and their exact byte hashes.
     pub fn artifacts(&self) -> &BTreeMap<PathBuf, ObjectId> {
         &self.artifacts

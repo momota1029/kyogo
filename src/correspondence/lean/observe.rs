@@ -45,6 +45,7 @@ struct RawDeclaration {
     value_dependencies: Vec<Reference>,
     axioms: Vec<Name>,
     has_sorry: bool,
+    identifiers: Vec<Identifier>,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +64,25 @@ struct RawDependency {
 pub fn observe(
     base: &Path, toolchain: &LeanToolchain, receipt: &BuildReceipt, registration: &LeanRegistration,
 ) -> Result<LeanObservation> {
+    Ok(verified(base, toolchain, receipt, registration)?.observation)
+}
+
+pub(super) struct VerifiedObservation {
+    pub observation: LeanObservation,
+    pub source: String,
+    pub declarations: BTreeMap<UnitKey, (SourceSpan, Vec<Identifier>)>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Identifier {
+    pub bytes: [usize; 2],
+    pub target: Option<Name>,
+}
+
+pub(super) fn verified(
+    base: &Path, toolchain: &LeanToolchain, receipt: &BuildReceipt, registration: &LeanRegistration,
+) -> Result<VerifiedObservation> {
     let module = registration.module.module_path()
         .ok_or_else(|| LeanError::Registration("invalid module name".into()))?;
     let mut units = BTreeMap::new();
@@ -130,9 +150,13 @@ pub fn observe(
     }
 
     let file_hash = ObjectId::digest(bytes);
-    let declarations = declarations.into_iter().map(|declaration| {
+    let mut evidence = BTreeMap::new();
+    let declarations = declarations.into_iter().map(|mut declaration| {
         let unit = units.remove(&declaration.name).ok_or_else(|| protocol("unexpected declaration"))?;
-        declaration.checked(unit, &display, source, file_hash)
+        let identifiers = std::mem::take(&mut declaration.identifiers);
+        let (declaration, value) = declaration.checked(unit, &display, source, file_hash)?;
+        evidence.insert(declaration.unit.clone(), (value, identifiers));
+        Ok(declaration)
     }).collect::<Result<Vec<_>>>()?;
     if !units.is_empty() {
         return Err(protocol("helper omitted a registered declaration"));
@@ -141,16 +165,19 @@ pub fn observe(
         .collect::<Result<Vec<_>>>()?;
     dependencies.sort_by(|left, right| left.reference.cmp(&right.reference));
 
-    Ok(LeanObservation {
-        schema: 1, artifact: registration.artifact.clone(), module: registration.module.clone(),
-        source: source_path, build: receipt.clone(), declarations, dependencies,
+    Ok(VerifiedObservation {
+        observation: LeanObservation {
+            schema: 1, artifact: registration.artifact.clone(), module: registration.module.clone(),
+            source: source_path, build: receipt.clone(), declarations, dependencies,
+        },
+        source: source.into(), declarations: evidence,
     })
 }
 
 impl RawDeclaration {
     fn checked(
         mut self, unit: UnitKey, path: &str, contents: &str, file_hash: ObjectId,
-    ) -> Result<Declaration> {
+    ) -> Result<(Declaration, SourceSpan)> {
         let [start, end] = self.command;
         let span = |[first, last]: [usize; 2]| {
             let slice = contents.get(first..last)
@@ -180,19 +207,19 @@ impl RawDeclaration {
             (Some(self.value), Some(value_hash), None)
         } else {
             (None, None, Some(super::Proof {
-                source: value_span, source_hash: ObjectId::digest(value_src.as_bytes()), term_hash: value_hash,
+                source: value_span.clone(), source_hash: ObjectId::digest(value_src.as_bytes()), term_hash: value_hash,
             }))
         };
         self.axioms.sort_unstable();
         self.axioms.dedup();
         sort_references(&mut self.type_dependencies);
         sort_references(&mut self.value_dependencies);
-        Ok(Declaration {
+        Ok((Declaration {
             unit, name: self.name, kind: self.kind, command, name_span, signature,
             universe_parameters: self.universe_parameters, r#type: self.r#type, type_hash,
             type_dependencies: self.type_dependencies, value_dependencies: self.value_dependencies,
             definition, definition_hash, proof, check: Check { axioms: self.axioms, has_sorry: self.has_sorry },
-        })
+        }, value_span))
     }
 }
 

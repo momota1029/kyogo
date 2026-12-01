@@ -10,6 +10,7 @@ mod synthetic;
 pub mod tex;
 
 pub use history::GroupHead;
+pub use lean::{LeanReviewInput, ReviewSources};
 pub use model::{
     AdapterProfile, ArtifactKind, Confirmation, ConfirmationOrigin, Evidence, GroupRevision, Member, ProofCheck,
     Resolution, ReviewBasis, ReviewContext, Side, SourceBasis, SourceSpan, StatementSnapshot,
@@ -34,6 +35,7 @@ use tex::TexInput;
 enum ReviewInput<'a> {
     Synthetic(&'a SyntheticInput),
     Tex { base: &'a Path, input: &'a TexInput },
+    Sources { base: &'a Path, input: &'a ReviewSources },
 }
 
 impl ReviewInput<'_> {
@@ -41,6 +43,7 @@ impl ReviewInput<'_> {
         match self {
             Self::Synthetic(input) => Capture::new(group, input),
             Self::Tex { base, input } => tex::capture(group, base, input),
+            Self::Sources { base, input } => lean::capture(group, base, input),
         }
     }
 }
@@ -108,6 +111,13 @@ impl<'a> Correspondence<'a> {
         self.status_from(group, &ReviewInput::Tex { base, input }, context)
     }
 
+    /// Observes native TeX and Lean sides and derives status against each group head.
+    pub fn status_sources(
+        &self, group: &str, base: &Path, input: &ReviewSources, context: &ReviewContext,
+    ) -> Result<GroupStatus> {
+        self.status_from(group, &ReviewInput::Sources { base, input }, context)
+    }
+
     fn status_from(&self, group: &str, input: &ReviewInput<'_>, context: &ReviewContext) -> Result<GroupStatus> {
         context.validate()?;
         let target = target(group)?;
@@ -141,6 +151,13 @@ impl<'a> Correspondence<'a> {
         &self, group: &str, base: &Path, input: &TexInput, context: &ReviewContext,
     ) -> Result<ReviewBasis> {
         self.prepare_from(group, &ReviewInput::Tex { base, input }, context)
+    }
+
+    /// Captures a guarded review basis for native TeX and Lean sides.
+    pub fn prepare_sources(
+        &self, group: &str, base: &Path, input: &ReviewSources, context: &ReviewContext,
+    ) -> Result<ReviewBasis> {
+        self.prepare_from(group, &ReviewInput::Sources { base, input }, context)
     }
 
     fn prepare_from(&self, group: &str, input: &ReviewInput<'_>, context: &ReviewContext) -> Result<ReviewBasis> {
@@ -186,6 +203,14 @@ impl<'a> Correspondence<'a> {
         evidence: &Evidence,
     ) -> Result<ObjectId> {
         self.confirm_from(group, operation, expected, &ReviewInput::Tex { base, input }, context, evidence)
+    }
+
+    /// Reobserves native TeX and Lean sides before publishing explicit confirmation evidence.
+    pub fn confirm_sources(
+        &self, group: &str, operation: &str, expected: &ReviewBasis, base: &Path,
+        input: &ReviewSources, context: &ReviewContext, evidence: &Evidence,
+    ) -> Result<ObjectId> {
+        self.confirm_from(group, operation, expected, &ReviewInput::Sources { base, input }, context, evidence)
     }
 
     fn confirm_from(
@@ -250,6 +275,16 @@ impl<'a> Correspondence<'a> {
     ) -> Result<RenameOutcome> {
         self.confirm_rename_from(
             group, operation, expected, &ReviewInput::Tex { base, input }, context, permitted,
+        )
+    }
+
+    /// Reobserves native TeX and Lean sides before mechanically inheriting a confirmation.
+    pub fn confirm_sources_rename(
+        &self, group: &str, operation: &str, expected: &ReviewBasis, base: &Path,
+        input: &ReviewSources, context: &ReviewContext, permitted: &[ScopedRename],
+    ) -> Result<RenameOutcome> {
+        self.confirm_rename_from(
+            group, operation, expected, &ReviewInput::Sources { base, input }, context, permitted,
         )
     }
 

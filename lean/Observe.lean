@@ -142,9 +142,29 @@ private def lookup (env : Environment) (name : Name) : IO ConstantInfo := do
   let some c := env.find? name | throw <| IO.userError s!"missing dependency {name}"
   return c
 
+/-- Collect original identifier occurrences and their elaborated targets, including
+locals as unresolved markers. A reused range can have more than one elaboration. -/
+private partial def identifierTargets
+    (tree : InfoTree) (out : Array (ByteRange × Option Name)) :
+    Array (ByteRange × Option Name) :=
+  match tree with
+  | .context _ child => identifierTargets child out
+  | .hole _ => out
+  | .node info children =>
+    let out := match info with
+      | .ofTermInfo term =>
+        match term.stx with
+        | .ident (.original ..) .. =>
+          match syntaxRange term.stx with
+          | some range => out.push (range, term.expr.getAppFn.constName?)
+          | none => out
+        | _ => out
+      | _ => out
+    children.foldl (fun acc child => identifierTargets child acc) out
+
 private def exportDecl
     (ctx : Core.Context) (original : FileMap) (env : Environment)
-    (commands : Array Syntax) (name : Name) :
+    (commands : Array Syntax) (identifiers : Array (ByteRange × Option Name)) (name : Name) :
     IO (Option (Json × Array Name)) := do
   if env.isImportedConst name || isPrivateName name then
     return none
@@ -168,8 +188,13 @@ private def exportDecl
     (original.ofPosition (ctx.fileMap.toPosition ⟨offset⟩)).byteIdx
   let originalRange (range : ByteRange) :=
     rangeJson (originalByte range.1, originalByte range.2)
+  -- Retain every target at a source range so the Rust adapter can reject ambiguity.
+  let identifiers := identifiers.filterMap fun (range, target) =>
+    if decl.name.2 ≤ range.1 && range.2 ≤ decl.command.2 then
+      some (Json.mkObj [("bytes", originalRange range), ("target", toJson (target.map nameJson))])
+    else none
   let result := Json.mkObj [
-    ("name", nameJson name), ("kind", toJson decl.kind),
+    ("name", nameJson name), ("kind", toJson decl.kind), ("identifiers", toJson identifiers),
     ("command", originalRange decl.command), ("name_span", originalRange decl.name),
     ("signature", originalRange decl.signature), ("body", originalRange decl.body),
     ("universe_parameters", toJson (c.levelParams.map nameJson)),
@@ -229,10 +254,12 @@ unsafe def run (args : List String) : IO Unit := do
   let env := state.commandState.env
   let core := { fileName := display, fileMap := ctx.fileMap : Core.Context }
   let original := FileMap.ofString src
+  let identifiers := state.commandState.infoState.trees.foldl
+    (fun out tree => identifierTargets tree out) #[]
   let mut decls := #[]
   let mut deps := #[]
   for name in names do
-    let some (row, refs) ← exportDecl core original env state.commands name
+    let some (row, refs) ← exportDecl core original env state.commands identifiers name
       | IO.FS.writeFile output (Json.mkObj [("unknown", nameJson name)]).compress
         return
     decls := decls.push row

@@ -39,11 +39,18 @@ pub struct ResolvedName {
     pub scope: String,
     pub identity: String,
     pub spelling: String,
+    /// Fully qualified spelling when the source uses a shorter spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
     /// Half-open UTF-8 byte range in the captured statement blob.
     pub bytes: Option<(usize, usize)>,
 }
 
 impl ResolvedName {
+    fn name(&self) -> &str {
+        self.canonical.as_deref().unwrap_or(&self.spelling)
+    }
+
     fn key(&self) -> (RenameNamespace, &str, &str) {
         (self.namespace, &self.scope, &self.identity)
     }
@@ -185,15 +192,22 @@ pub(super) fn compare(
                 return Err(ResolutionChanged { unit: unit.clone() });
             }
             for (names, name) in [(&mut old_names, old_name), (&mut new_names, new_name)] {
-                let key = (side, name.namespace, name.scope.as_str(), name.spelling.as_str());
+                let key = (side, name.namespace, name.scope.as_str(), name.name());
                 if names.insert(key, name.identity.as_str()).is_some_and(|prior| prior != name.identity) {
                     return Err(Collision { unit: unit.clone() });
                 }
             }
-            if old_name.spelling != new_name.spelling {
+            if old_name.canonical.is_some() != new_name.canonical.is_some()
+                || (old_name.canonical.is_some()
+                    && old_name.spelling.split('.').count() != new_name.spelling.split('.').count())
+                || (old_name.name() == new_name.name() && old_name.spelling != new_name.spelling)
+            {
+                return Err(ResolutionChanged { unit: unit.clone() });
+            }
+            if old_name.name() != new_name.name() {
                 let rename = ScopedRename {
                     side: side.into(), namespace: old_name.namespace, scope: old_name.scope.clone(),
-                    identity: old_name.identity.clone(), old: old_name.spelling.clone(), new: new_name.spelling.clone(),
+                    identity: old_name.identity.clone(), old: old_name.name().into(), new: new_name.name().into(),
                 };
                 if !permission.contains(&rename) {
                     return Err(UnpermittedRename { unit: unit.clone() });

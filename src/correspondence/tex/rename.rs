@@ -33,7 +33,7 @@ impl Names<'_> {
                 start += usize::try_from(part.span.start - range.span.start).ok()? + offset;
                 self.names.push(ResolvedName {
                     namespace, scope: self.unit.artifact.clone(), identity: identity.into(),
-                    spelling: spelling.into(), bytes: Some((start, start + spelling.len())),
+                    spelling: spelling.into(), canonical: None, bytes: Some((start, start + spelling.len())),
                 });
                 return Some(());
             }

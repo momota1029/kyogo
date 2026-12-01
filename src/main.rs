@@ -1,7 +1,7 @@
 use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::Path, process::ExitCode};
 
 use kyogo::{Error, ObjectId, Store};
-use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, RenameOutcome, RenameReviewReason, ReviewBasis, ReviewContext, ScopedRename, SyntheticInput};
+use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, RenameOutcome, RenameReviewReason, ReviewBasis, ReviewContext, ReviewSources, ScopedRename, SyntheticInput};
 use kyogo::correspondence::lean::{self, BuildReceipt, LeanError, LeanRegistration, LeanToolchain};
 use kyogo::correspondence::tex::{self, TexInput, TexRegistration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -42,6 +42,7 @@ enum CliError {
 enum Review {
     Synthetic { input: SyntheticInput, context: ReviewContext },
     Tex { tex: TexInput, context: ReviewContext },
+    Native { sources: ReviewSources, context: ReviewContext },
 }
 
 fn main() -> ExitCode {
@@ -85,6 +86,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
             let status = match load::<Review>(file)? {
                 Review::Synthetic { input, context } => domain.status(group, &input, &context)?,
                 Review::Tex { tex, context } => domain.status_tex(group, root, &tex, &context)?,
+                Review::Native { sources, context } => domain.status_sources(group, root, &sources, &context)?,
             };
             if cmd == "status" {
                 output(&status)
@@ -97,6 +99,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
             let basis = match load::<Review>(file)? {
                 Review::Synthetic { input, context } => domain.prepare(group, &input, &context)?,
                 Review::Tex { tex, context } => domain.prepare_tex(group, root, &tex, &context)?,
+                Review::Native { sources, context } => domain.prepare_sources(group, root, &sources, &context)?,
             };
             output(&basis)
         }
@@ -120,6 +123,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
             let receipt = match load::<Review>(review)? {
                 Review::Synthetic { input, context } => domain.confirm(group, operation, &expected, &input, &context, &evidence)?,
                 Review::Tex { tex, context } => domain.confirm_tex(group, operation, &expected, root, &tex, &context, &evidence)?,
+                Review::Native { sources, context } => domain.confirm_sources(group, operation, &expected, root, &sources, &context, &evidence)?,
             };
             output(&receipt)
         }
@@ -132,6 +136,9 @@ fn run(args: &[String]) -> Result<(), CliError> {
                 },
                 Review::Tex { tex, context } => {
                     domain.confirm_tex_rename(group, operation, &expected, root, &tex, &context, &permitted)?
+                }
+                Review::Native { sources, context } => {
+                    domain.confirm_sources_rename(group, operation, &expected, root, &sources, &context, &permitted)?
                 }
             };
             output(&outcome)

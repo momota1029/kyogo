@@ -465,3 +465,117 @@ fn literal_includes_stay_inside_the_registration_boundary() {
     assert!(outside.deleted_ids.is_empty());
     assert!(!outside.source.files.keys().any(|path| path.contains("outside")));
 }
+
+#[test]
+fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
+    use kyogo::{Store, correspondence::{
+        ArtifactKind, ConfirmationOrigin, Correspondence, Evidence, GroupRevision, Member,
+        RenameNamespace, RenameOutcome, ReviewContext, ScopedRename, Side, StatusKind, tex::TexInput,
+    }};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let mut en = english(base);
+    let mut ja = japanese(base);
+    confirm_ids(base, &mut en);
+    confirm_ids(base, &mut ja);
+    let group = GroupRevision {
+        group_id: "bounds".into(), retired: false,
+        sides: [("en", &en), ("ja", &ja)].map(|(side, registration)| (side.into(), Side {
+            artifact: registration.artifact.clone(), kind: ArtifactKind::Tex, language: Some(side.into()),
+            members: [(side.into(), Member {
+                unit: theorem_key(registration), role: "statement".into(), scope: "claim".into(), ordinal: None,
+            })].into(),
+        })).into(),
+    };
+    let context = ReviewContext {
+        ruleset: "synthetic-1".into(), symbol_table_revision: None, glossary_revision: None,
+        shared_heads: Default::default(),
+    };
+    let store = Store::new(base);
+    let domain = Correspondence::new(&store);
+    let revision = domain.revise("register", &Default::default(), &group).unwrap();
+    let initial = TexInput { artifacts: vec![en.clone(), ja.clone()] };
+    let old_basis = domain.prepare_tex("bounds", base, &initial, &context).unwrap();
+    assert!(matches!(
+        domain.confirm_tex_rename("bounds", "first", &old_basis, base, &initial, &context, &[]).unwrap(),
+        RenameOutcome::NeedsReview { .. }
+    ));
+    let human = Evidence { method: "human".into(), actor: "synthetic".into(), note: "baseline".into() };
+    let spoof = Evidence { method: "mechanical".into(), ..human.clone() };
+    assert!(domain.confirm_tex("bounds", "spoof", &old_basis, base, &initial, &context, &spoof).is_err());
+    let prior = domain.confirm_tex("bounds", "human", &old_basis, base, &initial, &context, &human).unwrap();
+
+    let renamed = EN.replace("eq:translated-upper", "eq:translated-ceiling")
+        .replace("source-en", "citation-en");
+    en.equation_ids = [("eq:translated-ceiling".into(), "upper".into())].into();
+    en.citation_ids = [("citation-en".into(), "source".into())].into();
+    let updated = TexInput { artifacts: vec![en.clone(), ja.clone()] };
+    let notation = |namespace, identity: &str, old: &str, new: &str| ScopedRename {
+        side: "en".into(), namespace, scope: en.artifact.clone(),
+        identity: identity.into(), old: old.into(), new: new.into(),
+    };
+    let table = [
+        notation(RenameNamespace::TexLabel, "tex-eq.upper", "eq:translated-upper", "eq:translated-ceiling"),
+        notation(RenameNamespace::TexCitation, "source", "source-en", "citation-en"),
+    ];
+
+    let attempt = |text: &str, input: &TexInput, table: &[ScopedRename], context: &ReviewContext| {
+        put(base, "en/main.tex", text);
+        let basis = domain.prepare_tex("bounds", base, input, context).unwrap();
+        let outcome = domain.confirm_tex_rename("bounds", "mechanical", &basis, base, input, context, table).unwrap();
+        assert!(matches!(outcome, RenameOutcome::NeedsReview { .. }), "{outcome:?} on {text}");
+        assert_eq!(domain.heads("bounds").unwrap(), [prior].into());
+    };
+    for text in [
+        renamed.replace("b+1", "b+2"),                         // dependency definition
+        renamed.replace("For each", "For some"),               // quantification
+        renamed.replace("suppose", "do not suppose"),          // negation
+        renamed.replace("n \\le b+1", "n_1 \\le b+1"),        // subscript
+        renamed.replace("See ", "Assume "),                    // prose / translation
+        renamed.replace("eqref{eq:translated-ceiling}", "eqref{missing}"),
+        renamed.replace("cite{citation-en}", "cite{source-en}"), // incomplete substitution
+        renamed.replace("thm:upper-bounds", "eq:translated-ceiling"), // collision
+        renamed.replace(r"\begin{document}", r"\begin{document}\input{missing}"),
+        r"\begin{document}\end{document}".into(),
+    ] {
+        attempt(&text, &updated, &table, &context);
+    }
+    let mut retargeted = updated.clone();
+    retargeted.artifacts[0].citation_ids = [("citation-en".into(), "different-concept".into())].into();
+    attempt(&renamed, &retargeted, &table, &context);
+    attempt(&renamed, &updated, &table[..1], &context);
+    let mut wrong_scope = table.clone();
+    wrong_scope[0].side = "ja".into();
+    attempt(&renamed, &updated, &wrong_scope, &context);
+    let mut changed_rules = context.clone();
+    changed_rules.ruleset = "synthetic-2".into();
+    attempt(&renamed, &updated, &table, &changed_rules);
+
+    put(base, "en/main.tex", &renamed);
+    let basis = domain.prepare_tex("bounds", base, &updated, &context).unwrap();
+    let stale = domain.confirm_tex_rename("bounds", "stale", &old_basis, base, &updated, &context, &table).unwrap();
+    assert!(matches!(stale, RenameOutcome::NeedsReview { .. }));
+    put_json(base, "review.json", &serde_json::json!({ "tex": updated, "context": context }));
+    put_json(base, "basis.json", &basis);
+    put_json(base, "renames.json", &table);
+    let completed: RenameOutcome = serde_json::from_value(cli(base, &[
+        "confirm-rename", "bounds", "mechanical", "basis.json", "review.json", "renames.json",
+    ])).unwrap();
+    let RenameOutcome::Confirmed { receipt } = completed else { panic!("{completed:?}") };
+    let history = domain.replay().unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[&revision].confirmation, None);
+    let baseline = history[&prior].confirmation.as_ref().unwrap();
+    assert_eq!(baseline.evidence.origin(), ConfirmationOrigin::Human);
+    let confirmation = history[&receipt].confirmation.as_ref().unwrap();
+    assert_eq!(confirmation.evidence.origin(), ConfirmationOrigin::Mechanical);
+    assert_eq!(history.values().filter_map(|head| head.confirmation.as_ref())
+        .filter(|confirmation| confirmation.evidence.origin() == ConfirmationOrigin::Model).count(), 0);
+    let record = confirmation.mechanical.as_ref().unwrap();
+    assert_eq!(record.old_confirmation, history[&prior].confirmation_id.unwrap());
+    assert_eq!(record.before, baseline.basis);
+    assert_eq!(record.after, basis);
+    assert_eq!(record.witness.iter().map(|entry| entry.occurrences.len()).sum::<usize>(), 4);
+    assert_eq!(domain.status_tex("bounds", base, &updated, &context).unwrap().kind, StatusKind::Confirmed);
+}

@@ -194,3 +194,124 @@ fn observes_elaborated_types_locations_and_separate_proof_evidence() {
         assert_ne!(dep(&third, "Synthetic.seed"), seed_hash);
     }
 }
+
+#[test]
+fn mixed_rename_observes_lean_constants_and_definition_closure() {
+    use kyogo::{Store, correspondence::{
+        ArtifactKind, Correspondence, Evidence, GroupRevision, LeanReviewInput, Member, RenameNamespace,
+        RenameOutcome, RenameReviewReason, ReviewContext, ReviewSources, ScopedRename, Side, UnitKey,
+        tex::{TexInput, TexRegistration},
+    }};
+    use tojihimo::{tex::ScanOptions, v3::{self, ConfirmedMap, EntryKind, Patch}};
+
+    let _lock = LAKE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let version = "4.36.0";
+    let Some(toolchain) = installed(version) else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    fixture(base, version);
+    let lean_path = base.join("Synthetic/Main.lean");
+    let old = r#"namespace Synthetic
+def finish (n : Nat) : Nat := n + 1
+theorem checked (n : Nat) : finish n = Synthetic.finish n := rfl
+end Synthetic
+"#;
+    fs::write(&lean_path, old).unwrap();
+    let paper = base.join("claim.tex");
+    fs::write(&paper, r"\begin{theorem}\label{theorem:finish}A statement about natural numbers.\end{theorem}").unwrap();
+    let empty = ConfirmedMap::default();
+    let options = ScanOptions { base: Some(base.into()) };
+    let scanned = v3::current_with_options(&empty, &Patch::empty(&empty).unwrap(), &paper, &options).unwrap();
+    let (confirmed, patch, _) = v3::apply_all(&empty, &scanned.patch, &[EntryKind::Add]).unwrap();
+    let paper_unit = confirmed.units[0].id.as_str().to_owned();
+    let tex = TexInput { artifacts: vec![TexRegistration {
+        artifact: "paper".into(), root: "claim.tex".into(), confirmed, patch: Some(patch),
+        equation_ids: Default::default(), citation_ids: Default::default(),
+    }] };
+
+    let member = |artifact: &str, unit: &str| Member {
+        unit: UnitKey { artifact: artifact.into(), unit: unit.into() },
+        role: "statement".into(), scope: "claim".into(), ordinal: None,
+    };
+    let group = GroupRevision {
+        group_id: "mixed".into(), retired: false,
+        sides: [
+            ("text".into(), Side {
+                artifact: "paper".into(), kind: ArtifactKind::Tex, language: Some("en".into()),
+                members: [("paper-claim".into(), member("paper", &paper_unit))].into(),
+            }),
+            ("formal".into(), Side {
+                artifact: "synthetic".into(), kind: ArtifactKind::Lean, language: None,
+                members: [("lean-claim".into(), member("synthetic", "claim"))].into(),
+            }),
+        ].into(),
+    };
+    let context = ReviewContext {
+        ruleset: "synthetic-1".into(), symbol_table_revision: None, glossary_revision: None,
+        shared_heads: Default::default(),
+    };
+    let review = |claim: &str, helper: &str, build| {
+        let mut registration = registration("claim", claim);
+        registration.declarations.push(TrackedDeclaration { unit: "definition".into(), name: Name::from_dotted(helper) });
+        ReviewSources {
+            tex: Some(tex.clone()),
+            lean: vec![LeanReviewInput {
+                package: ".".into(), toolchain: toolchain_dir(version).unwrap(), build, registration,
+            }],
+        }
+    };
+
+    let store = Store::new(base);
+    let domain = Correspondence::new(&store);
+    domain.revise("register", &Default::default(), &group).unwrap();
+    let initial = review("Synthetic.checked", "Synthetic.finish", build(base, &toolchain).unwrap());
+    let basis = domain.prepare_sources("mixed", base, &initial, &context).unwrap();
+    let prior = domain.confirm_sources("mixed", "human", &basis, base, &initial, &context, &Evidence {
+        method: "human".into(), actor: "synthetic".into(), note: "baseline".into(),
+    }).unwrap();
+
+    let next = old.replace("finish", "done").replace("checked", "witness");
+    let rename = |id: &str, old: &str, new: &str| ScopedRename {
+        side: "formal".into(), namespace: RenameNamespace::LeanDeclaration, scope: "synthetic".into(),
+        identity: id.into(), old: old.into(), new: new.into(),
+    };
+    let permitted = [rename("claim", "Synthetic.checked", "Synthetic.witness"),
+        rename("definition", "Synthetic.finish", "Synthetic.done")];
+    let attempt = |input: &ReviewSources| {
+        let basis = domain.prepare_sources("mixed", base, input, &context).unwrap();
+        let outcome = domain.confirm_sources_rename("mixed", "rename", &basis, base, input, &context, &permitted).unwrap();
+        (basis, outcome)
+    };
+
+    fs::write(&lean_path, &next).unwrap();
+    let stale = review("Synthetic.witness", "Synthetic.done", initial.lean[0].build.clone());
+    assert!(matches!(attempt(&stale).1, RenameOutcome::NeedsReview {
+        reason: RenameReviewReason::IncompleteObservation { .. },
+    }));
+
+    for changed in [
+        next.replace("n + 1", "n + 2"),
+        next.replace("(n : Nat) : done n", "(done : Nat → Nat) (n : Nat) : done n")
+            .replace(" = Synthetic.done n", " = done n"),
+        next.replace("theorem witness (n : Nat)", "theorem witness [Inhabited Nat] (n : Nat)"),
+        next.replace(":= rfl", ":= by sorry"),
+    ] {
+        fs::write(&lean_path, &changed).unwrap();
+        let input = review("Synthetic.witness", "Synthetic.done", build(base, &toolchain).unwrap());
+        let (_, outcome) = attempt(&input);
+        assert!(matches!(outcome, RenameOutcome::NeedsReview { .. }), "{outcome:?} on {changed}");
+        assert_eq!(domain.heads("mixed").unwrap(), [prior].into());
+    }
+
+    fs::write(&lean_path, &next).unwrap();
+    let input = review("Synthetic.witness", "Synthetic.done", build(base, &toolchain).unwrap());
+    let (basis, completed) = attempt(&input);
+    let RenameOutcome::Confirmed { receipt } = completed else { panic!("{completed:?}") };
+    let history = domain.replay().unwrap();
+    let confirmation = history[&receipt].confirmation.as_ref().unwrap();
+    assert_eq!(confirmation.basis, basis);
+    assert_eq!(confirmation.snapshots["synthetic"].len(), 2);
+    let record = confirmation.mechanical.as_ref().unwrap();
+    let definition = record.witness.iter().find(|entry| entry.rename.identity == "definition").unwrap();
+    assert_eq!(definition.occurrences.len(), 3);
+}

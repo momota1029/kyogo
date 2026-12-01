@@ -1,10 +1,13 @@
 //! Experimental, read-only observations of explicit Lean declarations.
 
 mod build;
+mod capture;
 mod dto;
 mod observe;
 
 pub use observe::observe;
+pub use capture::{LeanReviewInput, ReviewSources};
+pub(super) use capture::capture;
 
 pub use build::{BuildReceipt, LeanToolchain, build};
 pub use dto::*;
