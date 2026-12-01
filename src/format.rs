@@ -2,25 +2,56 @@ use std::{fmt::Write, str};
 
 use crate::{Blob, Body, BodyKind, Error, Event, EventKind, ObjectId, Record, Result};
 
-/// Experimental object directory and text format version.
-pub const FORMAT_VERSION: u8 = 1;
+/// Experimental object directory and text format version used for new records.
+pub const FORMAT_VERSION: u8 = Generation::WRITE as u8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Generation {
+    V1 = 1,
+    V2 = 2,
+}
+
+impl Generation {
+    pub(crate) const WRITE: Self = Self::V1;
+    pub(crate) const READABLE: [Self; 2] = [Self::V1, Self::V2];
+
+    pub(crate) fn directory(self) -> &'static str {
+        match self {
+            Self::V1 => "v1",
+            Self::V2 => "v2",
+        }
+    }
+
+    fn header(self) -> &'static str {
+        match self {
+            Self::V1 => "k1",
+            Self::V2 => "k2",
+        }
+    }
+}
+
 /// Maximum length of one canonical object file.
 pub const MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
 
 impl Record {
-    /// Returns the exact UTF-8 bytes stored in the object file.
+    /// Returns the UTF-8 bytes the current writer uses for this record.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
+        self.canonical_bytes_for(Generation::WRITE)
+    }
+
+    fn canonical_bytes_for(&self, generation: Generation) -> Result<Vec<u8>> {
+        let header = generation.header();
         let mut text = String::new();
         match self {
             Self::Blob(Blob(blob)) => {
                 if blob.contains('\0') {
                     return Err(Error::invalid("text blob contains a NUL byte"));
                 }
-                writeln!(text, "k{FORMAT_VERSION}\tb").unwrap();
+                writeln!(text, "{header}\tb").unwrap();
                 text.push_str(blob);
             }
             Self::Body(body) => {
-                writeln!(text, "k{FORMAT_VERSION}\td\t{}", body.kind.code()).unwrap();
+                writeln!(text, "{header}\td\t{}", body.kind.code()).unwrap();
                 append_ids(&mut text, 'b', &body.blobs);
                 for (key, value) in &body.fields {
                     if !valid_key(key) {
@@ -38,7 +69,7 @@ impl Record {
                         "event operation ID and target must be nonempty",
                     ));
                 }
-                writeln!(text, "k{FORMAT_VERSION}\te\t{}", event.kind.code()).unwrap();
+                writeln!(text, "{header}\te\t{}", event.kind.code()).unwrap();
                 text.push_str("o\t");
                 append_value(&mut text, &event.operation_id);
                 text.push_str("t\t");
@@ -53,7 +84,7 @@ impl Record {
         Ok(text.into_bytes())
     }
 
-    /// Returns the SHA-256 of the exact file bytes.
+    /// Returns the SHA-256 of this record's bytes in the current writer's generation.
     pub fn id(&self) -> Result<ObjectId> {
         Ok(ObjectId::digest(&self.canonical_bytes()?))
     }
@@ -133,7 +164,7 @@ pub(crate) fn encode(record: &Record) -> Result<Encoded> {
     })
 }
 
-pub(crate) fn decode(expected: ObjectId, bytes: &[u8]) -> Result<Record> {
+pub(crate) fn decode(generation: Generation, expected: ObjectId, bytes: &[u8]) -> Result<Record> {
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(Error::invalid("object exceeds the size limit"));
     }
@@ -143,9 +174,22 @@ pub(crate) fn decode(expected: ObjectId, bytes: &[u8]) -> Result<Record> {
     let text = str::from_utf8(bytes).map_err(|_| Error::invalid("object is not UTF-8"))?;
     let (header, payload) = split(text, '\n')?;
     let (version, kind) = split(header, '\t')?;
-    if version != format!("k{FORMAT_VERSION}") {
-        return Err(Error::unsupported("record version", version));
+    let actual = Generation::READABLE
+        .into_iter()
+        .find(|candidate| candidate.header() == version)
+        .ok_or_else(|| Error::unsupported("record version", version))?;
+    if actual != generation {
+        return Err(Error::invalid(format!(
+            "record version {version} does not match object directory {}",
+            generation.directory()
+        )));
     }
+    match generation {
+        Generation::V1 | Generation::V2 => decode_text(generation, kind, payload, bytes),
+    }
+}
+
+fn decode_text(generation: Generation, kind: &str, payload: &str, bytes: &[u8]) -> Result<Record> {
     let record = match kind.split_once('\t') {
         None if kind == "b" => Record::Blob(Blob(payload.into())),
         Some(("d", code)) => Record::Body(read_body(BodyKind::from_code(code)?, payload)?),
@@ -153,7 +197,7 @@ pub(crate) fn decode(expected: ObjectId, bytes: &[u8]) -> Result<Record> {
         _ => return Err(Error::unsupported("record kind", kind)),
     };
     // Parsing uses sets and maps. Byte equality rejects reordered and duplicate rows.
-    if record.canonical_bytes()? != bytes {
+    if record.canonical_bytes_for(generation)? != bytes {
         return Err(Error::invalid("object is not canonical"));
     }
     Ok(record)
@@ -241,6 +285,10 @@ fn rows(mut input: &str) -> impl Iterator<Item = Result<&str>> {
 mod tests {
     use super::*;
 
+    fn decode(expected: ObjectId, bytes: &[u8]) -> Result<Record> {
+        super::decode(Generation::V1, expected, bytes)
+    }
+
     #[test]
     fn stores_exact_utf8_blob_content_and_escapes_small_fields() {
         let blob = Record::Blob(Blob("一行目\r\n∃ λ\n末尾".into()));
@@ -290,7 +338,7 @@ mod tests {
     #[test]
     fn reports_unknown_versions_and_kinds() {
         for (component, text) in [
-            ("record version", "k2\tb\n"),
+            ("record version", "k3\tb\n"),
             ("record kind", "k1\tz\n"),
             ("body kind", "k1\td\tz\n"),
             ("event kind", "k1\te\tz\n"),

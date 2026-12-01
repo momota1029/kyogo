@@ -5,7 +5,7 @@ use std::{
     process::{Command, Output},
 };
 
-use kyogo::{Blob, Body, BodyKind, Event, EventKind, ObjectId, Record, Store};
+use kyogo::{Blob, Body, BodyKind, Error, Event, EventKind, ObjectId, Record, Store, StoreLimits};
 
 fn git_output(repo: &Path, args: &[&str]) -> Output {
     Command::new("git")
@@ -250,4 +250,94 @@ fn git_reports_add_add_for_the_legacy_same_name_different_bytes_case() {
         git(&left, &["status", "--porcelain"]),
         format!("AA {name}\n")
     );
+}
+
+#[test]
+fn git_union_above_the_default_limit_remains_readable_and_resolvable() {
+    let scratch = tempfile::tempdir().unwrap();
+    let left = scratch.path().join("left");
+    let right = scratch.path().join("right");
+    fs::create_dir(&left).unwrap();
+    git(&left, &["init", "-q", "-b", "left"]);
+
+    let store = Store::new(&left);
+    let baseline = event("base", "group", EventKind::Update, BTreeSet::new(), &[]);
+    let base = store.commit(&baseline, &[]).unwrap();
+    let baseline_bytes = store.verify().unwrap().total_bytes();
+    git(&left, &["add", "--", ".kyogo"]);
+    git(&left, &["commit", "-qm", "baseline"]);
+    git(
+        &left,
+        &["worktree", "add", "-qb", "right", right.to_str().unwrap()],
+    );
+
+    let limits = StoreLimits::default();
+    let left_blobs = limits.max_records / 2;
+    // The baseline and both new events also count toward the union.
+    let right_blobs = limits.max_records - left_blobs - 2;
+    let mut updates = BTreeSet::new();
+    let mut samples = Vec::new();
+    let mut union_bytes = 0;
+    for (repo, branch, count) in [(&left, "left", left_blobs), (&right, "right", right_blobs)] {
+        let branch_store = Store::new(repo);
+        for index in 0..count {
+            let blob = Record::Blob(Blob(format!("synthetic {branch} blob {index}\n")));
+            let id = blob.id().unwrap();
+            // Seed files in a batch to avoid a full store scan per fixture.
+            let path = branch_store.object_path(id);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, blob.canonical_bytes().unwrap()).unwrap();
+            if index == 0 {
+                samples.push((id, blob));
+            }
+        }
+        let update = event(branch, "group", EventKind::Update, [base].into(), &[]);
+        updates.insert(branch_store.commit(&update, &[]).unwrap());
+        let verified = branch_store.verify_with_limits(limits).unwrap();
+        assert_eq!(verified.objects().len(), count + 2);
+        union_bytes += verified.total_bytes() - baseline_bytes;
+
+        git(repo, &["add", "--", ".kyogo"]);
+        git(repo, &["commit", "-qm", "branch update"]);
+    }
+
+    git(&left, &["merge", "--no-ff", "right", "-m", "union"]);
+    let merged = store.verify().unwrap();
+    assert_eq!(merged.objects().len(), limits.max_records + 1);
+    assert_eq!(merged.total_bytes(), baseline_bytes + union_bytes);
+    assert_eq!(merged.heads("group"), updates);
+    for (id, expected) in samples {
+        assert_eq!(store.read(id).unwrap(), expected);
+    }
+    assert!(matches!(
+        store.verify_with_limits(limits),
+        Err(Error::CapacityExceeded { operation: "verify", records, .. })
+            if records == limits.max_records + 1
+    ));
+    assert_eq!(store.commit(&baseline, &[]).unwrap(), base);
+
+    let resolution = event("resolve", "group", EventKind::Resolution, updates, &[]);
+    let resolution_id = Record::Event(resolution.clone()).id().unwrap();
+    assert!(matches!(
+        store.commit(&resolution, &[]),
+        Err(Error::CapacityExceeded { operation: "write", records, .. })
+            if records == limits.max_records + 2
+    ));
+    assert!(!store.object_path(resolution_id).exists());
+    assert!(git(&left, &["status", "--porcelain"]).is_empty());
+
+    let expanded = StoreLimits {
+        max_records: limits.max_records + 2,
+        ..limits
+    };
+    assert_eq!(
+        store
+            .with_write_limits(expanded)
+            .commit(&resolution, &[])
+            .unwrap(),
+        resolution_id
+    );
+    let verified = Store::new(&left).verify_with_limits(expanded).unwrap();
+    assert_eq!(verified.heads("group"), [resolution_id].into());
+    assert_eq!(verified.objects().len(), expanded.max_records);
 }

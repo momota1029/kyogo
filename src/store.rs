@@ -5,13 +5,11 @@ use std::{
 };
 
 use crate::{
-    Blob, Body, Error, Event, FORMAT_VERSION, MAX_RECORD_BYTES, ObjectId, Record, Result,
-    format::{self, Encoded},
+    Blob, Body, Error, Event, MAX_RECORD_BYTES, ObjectId, Record, Result,
+    format::{self, Encoded, Generation},
     layout,
 };
 
-const MAX_RECORDS: usize = 10_000;
-const MAX_STORE_BYTES: usize = 128 * 1024 * 1024;
 const WORK_IGNORE: &[u8] = b"*\n";
 const GIT_ATTRIBUTES: &[u8] = b".gitattributes -text -ident !filter !working-tree-encoding\n\
 objects/** -text diff -merge -ident !filter !working-tree-encoding\n";
@@ -20,6 +18,24 @@ objects/** -text diff -merge -ident !filter !working-tree-encoding\n";
 enum Publication {
     Bodies,
     Event,
+}
+
+/// Limits on the number and canonical byte total of unique stored objects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreLimits {
+    /// Maximum number of objects, including unpublished ones.
+    pub max_records: usize,
+    /// Maximum sum of all object file lengths, including headers.
+    pub max_bytes: u64,
+}
+
+impl Default for StoreLimits {
+    fn default() -> Self {
+        Self {
+            max_records: 10_000,
+            max_bytes: 128 * 1024 * 1024,
+        }
+    }
 }
 
 /// Verified objects and the history reconstructed from their published events.
@@ -31,13 +47,18 @@ pub struct Inventory {
     events: BTreeMap<ObjectId, Event>,
     operations: BTreeMap<String, ObjectId>,
     heads: BTreeMap<String, BTreeSet<ObjectId>>,
-    size: usize,
+    size: u64,
 }
 
 impl Inventory {
     /// Lists all verified IDs, including bodies that have yet to be published by an event.
     pub fn objects(&self) -> &BTreeSet<ObjectId> {
         &self.objects
+    }
+
+    /// Returns the canonical byte total of all verified objects.
+    pub fn total_bytes(&self) -> u64 {
+        self.size
     }
 
     /// Lists all published events, indexed by their content address.
@@ -123,13 +144,23 @@ impl Inventory {
         }
     }
 
-    fn check_capacity(&self, added_count: usize, added_bytes: usize) -> Result<()> {
-        if self.objects.len() + added_count > MAX_RECORDS
-            || self.size + added_bytes > MAX_STORE_BYTES
-        {
-            return Err(Error::invalid(
-                "store exceeds the record count or total size limit",
-            ));
+    fn check_capacity(
+        &self,
+        operation: &'static str,
+        limits: StoreLimits,
+        added_count: usize,
+        added_bytes: u64,
+    ) -> Result<()> {
+        let records = self.objects.len() + added_count;
+        let bytes = self.size + added_bytes;
+        if records > limits.max_records || bytes > limits.max_bytes {
+            return Err(Error::CapacityExceeded {
+                operation,
+                records,
+                bytes,
+                max_records: limits.max_records,
+                max_bytes: limits.max_bytes,
+            });
         }
         Ok(())
     }
@@ -139,6 +170,7 @@ impl Inventory {
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
+    write_limits: StoreLimits,
 }
 
 impl Store {
@@ -152,45 +184,59 @@ impl Store {
         };
         Self {
             root: repository_root.join(".kyogo"),
+            write_limits: StoreLimits::default(),
         }
     }
 
-    /// Returns the on-disk location for an experimental-format object.
-    pub fn object_path(&self, id: ObjectId) -> PathBuf {
-        let name = id.to_string();
-        self.version_path()
-            .join(&name[..2])
-            .join(format!("{}.kyo", &name[2..]))
+    /// Sets the aggregate limits applied before publishing new objects.
+    pub fn with_write_limits(mut self, limits: StoreLimits) -> Self {
+        self.write_limits = limits;
+        self
     }
 
-    /// Reads and verifies one object by address.
+    /// Returns the current writer's location for this address.
+    pub fn object_path(&self, id: ObjectId) -> PathBuf {
+        path_in_generation(&self.version_path(Generation::WRITE), id)
+    }
+
+    /// Reads and verifies one object by address across all supported generations.
     pub fn read(&self, id: ObjectId) -> Result<Record> {
-        let path = self.object_path(id);
-        for parent in [
-            self.root.clone(),
-            self.objects_path(),
-            self.version_path(),
-            path.parent().unwrap().to_path_buf(),
-        ] {
-            if !layout::directory(&parent)? {
-                return Err(Error::MissingObject(id));
+        self.check_generation_directories()?;
+        let mut found = None;
+        for generation in Generation::READABLE {
+            let version = self.version_path(generation);
+            let path = path_in_generation(&version, id);
+            if layout::directory(&version)?
+                && layout::directory(path.parent().unwrap())?
+                && layout::regular_file(&path)?
+            {
+                if found.is_some() {
+                    return Err(Error::AddressConflict(id));
+                }
+                found = Some(read_object(&path, generation, id)?.0);
             }
         }
-        if !layout::regular_file(&path)? {
-            return Err(Error::MissingObject(id));
-        }
-        Ok(read_object(&path, id)?.0)
+        found.ok_or(Error::MissingObject(id))
     }
 
-    /// Verifies every object and reconstructs the history without creating files.
+    /// Verifies every object and reconstructs history without an aggregate scan limit.
     pub fn verify(&self) -> Result<Inventory> {
+        self.verify_inner(None)
+    }
+
+    /// Verifies the store with caller-supplied aggregate limits for this scan.
+    pub fn verify_with_limits(&self, limits: StoreLimits) -> Result<Inventory> {
+        self.verify_inner(Some(limits))
+    }
+
+    fn verify_inner(&self, limits: Option<StoreLimits>) -> Result<Inventory> {
         if let Some(_lock) = self.shared_lock()? {
-            return self.scan();
+            return self.scan(limits);
         }
-        let scanned = self.scan();
+        let scanned = self.scan(limits);
         // A fresh checkout can acquire its first writer while an unlocked scan is in progress.
         if let Some(_lock) = self.shared_lock()? {
-            return self.scan();
+            return self.scan(limits);
         }
         scanned
     }
@@ -207,7 +253,7 @@ impl Store {
 
     fn put_data(&self, record: Record) -> Result<ObjectId> {
         let _lock = self.exclusive_lock()?;
-        let inventory = self.scan()?;
+        let inventory = self.scan(None)?;
         if let Record::Body(body) = &record {
             for &id in &body.blobs {
                 inventory.require_blob(id)?;
@@ -215,7 +261,7 @@ impl Store {
         }
         let encoded = format::encode(&record)?;
         if !inventory.objects.contains(&encoded.id) {
-            inventory.check_capacity(1, encoded.bytes.len())?;
+            inventory.check_capacity("write", self.write_limits, 1, encoded.bytes.len() as u64)?;
         }
         self.publish(&encoded)?;
         Ok(encoded.id)
@@ -234,13 +280,14 @@ impl Store {
         after_publish: impl Fn(Publication),
     ) -> Result<ObjectId> {
         let _lock = self.exclusive_lock()?;
-        let inventory = self.scan()?;
+        let inventory = self.scan(None)?;
         let encoded = format::encode(&Record::Event(event.clone()))?;
-        let retry = match inventory.operations.get(&event.operation_id) {
-            Some(&prior) if prior == encoded.id => true,
+        let prior = match inventory.operations.get(&event.operation_id) {
+            Some(&prior) if inventory.events[&prior] == *event => Some(prior),
             Some(_) => return Err(Error::OperationReuse(event.operation_id.clone())),
-            None => false,
+            None => None,
         };
+        let retry = prior.is_some();
         if !retry {
             let actual = inventory.heads(&event.target);
             if event.parents != actual {
@@ -254,8 +301,10 @@ impl Store {
 
         let mut staged = BTreeMap::new();
         let mut added_count = usize::from(!retry);
-        let mut added_bytes = encoded.bytes.len() * added_count;
-        inventory.check_capacity(added_count, added_bytes)?;
+        let mut added_bytes = (encoded.bytes.len() * added_count) as u64;
+        if !retry {
+            inventory.check_capacity("write", self.write_limits, added_count, added_bytes)?;
+        }
         for body in bodies {
             for &id in &body.blobs {
                 inventory.require_blob(id)?;
@@ -269,8 +318,8 @@ impl Store {
             }
             if !inventory.objects.contains(&body.id) && !staged.contains_key(&body.id) {
                 added_count += 1;
-                added_bytes += body.bytes.len();
-                inventory.check_capacity(added_count, added_bytes)?;
+                added_bytes += body.bytes.len() as u64;
+                inventory.check_capacity("write", self.write_limits, added_count, added_bytes)?;
             }
             staged.insert(body.id, body);
         }
@@ -284,17 +333,41 @@ impl Store {
             self.publish(body)?;
         }
         after_publish(Publication::Bodies);
-        self.publish(&encoded)?;
-        after_publish(Publication::Event);
-        Ok(encoded.id)
+        // A receipt from another generation already exists at its original address.
+        if prior.is_none_or(|id| id == encoded.id) {
+            self.publish(&encoded)?;
+            after_publish(Publication::Event);
+        }
+        Ok(prior.unwrap_or(encoded.id))
     }
 
     fn objects_path(&self) -> PathBuf {
         self.root.join("objects")
     }
 
-    fn version_path(&self) -> PathBuf {
-        self.objects_path().join(format!("v{FORMAT_VERSION}"))
+    fn version_path(&self, generation: Generation) -> PathBuf {
+        self.objects_path().join(generation.directory())
+    }
+
+    fn check_generation_directories(&self) -> Result<()> {
+        let objects = self.objects_path();
+        if !layout::directory(&self.root)? || !layout::directory(&objects)? {
+            return Ok(());
+        }
+        for entry in entries(&objects)? {
+            let entry = entry.map_err(|error| Error::io(&objects, error))?;
+            let name = entry.file_name();
+            if !Generation::READABLE
+                .into_iter()
+                .any(|generation| name == generation.directory())
+            {
+                return Err(Error::unsupported(
+                    "object directory version",
+                    name.to_string_lossy(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn work_path(&self) -> PathBuf {
@@ -336,8 +409,8 @@ impl Store {
             ));
         }
         let objects = self.objects_path();
-        let version = self.version_path();
-        let path = self.object_path(encoded.id);
+        let version = self.version_path(Generation::WRITE);
+        let path = path_in_generation(&version, encoded.id);
         let shard = path.parent().unwrap();
         for directory in [&objects, &version, shard] {
             layout::ensure_directory(directory)?;
@@ -359,27 +432,25 @@ impl Store {
         Ok(())
     }
 
-    fn scan(&self) -> Result<Inventory> {
+    fn scan(&self, limits: Option<StoreLimits>) -> Result<Inventory> {
+        self.check_generation_directories()?;
         let mut inventory = Inventory::default();
-        if !layout::directory(&self.root)? {
-            return Ok(inventory);
+        for generation in Generation::READABLE {
+            self.scan_generation(generation, limits, &mut inventory)?;
         }
-        let objects = self.objects_path();
-        if !layout::directory(&objects)? {
-            return Ok(inventory);
-        }
-        let version = self.version_path();
-        for entry in entries(&objects)? {
-            let entry = entry.map_err(|error| Error::io(&objects, error))?;
-            if entry.path() != version {
-                return Err(Error::unsupported(
-                    "object directory version",
-                    entry.file_name().to_string_lossy(),
-                ));
-            }
-        }
+        inventory.replay()?;
+        Ok(inventory)
+    }
+
+    fn scan_generation(
+        &self,
+        generation: Generation,
+        limits: Option<StoreLimits>,
+        inventory: &mut Inventory,
+    ) -> Result<()> {
+        let version = self.version_path(generation);
         if !layout::directory(&version)? {
-            return Ok(inventory);
+            return Ok(());
         }
         for shard in entries(&version)? {
             let shard = shard.map_err(|error| Error::io(&version, error))?;
@@ -412,10 +483,17 @@ impl Store {
                             .parse()
                             .map_err(|e: Error| e.at_object(path.clone()))
                     })?;
-                inventory.check_capacity(1, 0)?;
-                let (record, length) = read_object(&path, id)?;
-                inventory.check_capacity(1, length)?;
-                inventory.objects.insert(id);
+                if let Some(limits) = limits {
+                    let metadata = file.metadata().map_err(|error| Error::io(&path, error))?;
+                    inventory.check_capacity("verify", limits, 1, metadata.len())?;
+                }
+                let (record, length) = read_object(&path, generation, id)?;
+                if let Some(limits) = limits {
+                    inventory.check_capacity("verify", limits, 1, length)?;
+                }
+                if !inventory.objects.insert(id) {
+                    return Err(Error::AddressConflict(id));
+                }
                 inventory.size += length;
                 match record {
                     Record::Blob(_) => {
@@ -430,18 +508,22 @@ impl Store {
                 }
             }
         }
-        inventory.replay()?;
-        Ok(inventory)
+        Ok(())
     }
+}
+
+fn path_in_generation(version: &Path, id: ObjectId) -> PathBuf {
+    let name = id.to_string();
+    version.join(&name[..2]).join(format!("{}.kyo", &name[2..]))
 }
 
 fn entries(directory: &Path) -> Result<ReadDir> {
     fs::read_dir(directory).map_err(|error| Error::io(directory, error))
 }
 
-fn read_object(path: &Path, id: ObjectId) -> Result<(Record, usize)> {
+fn read_object(path: &Path, generation: Generation, id: ObjectId) -> Result<(Record, u64)> {
     layout::read_file(path, MAX_RECORD_BYTES)
-        .and_then(|bytes| Ok((format::decode(id, &bytes)?, bytes.len())))
+        .and_then(|bytes| Ok((format::decode(generation, id, &bytes)?, bytes.len() as u64)))
         .map_err(|error| error.at_object(path.to_path_buf()))
 }
 
@@ -557,20 +639,28 @@ mod tests {
     fn refuses_updates_when_an_unknown_required_format_is_present() {
         let (body, event) = request();
         for (component, bytes) in [
-            ("record version", b"k2\tb\n".as_slice()),
+            ("record version", b"k3\tb\n".as_slice()),
             ("body row", b"k1\td\ts\nz\tnew\n".as_slice()),
         ] {
             let repo = tempfile::tempdir().unwrap();
             let store = Store::new(repo.path());
-            let path = store.object_path(ObjectId::digest(bytes));
+            let id = ObjectId::digest(bytes);
+            let path = store.object_path(id);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, bytes).unwrap();
 
-            assert!(matches!(
-                store.commit(&event, &[]),
-                Err(Error::Object { source, .. })
-                    if matches!(*source, Error::Unsupported { component: actual, .. } if actual == component)
-            ));
+            for error in [
+                store.read(id).unwrap_err(),
+                store.verify().unwrap_err(),
+                store.commit(&event, &[]).unwrap_err(),
+            ] {
+                assert!(matches!(
+                    error,
+                    Error::Object { path: actual_path, source }
+                        if actual_path == path
+                            && matches!(*source, Error::Unsupported { component: actual, .. } if actual == component)
+                ));
+            }
             assert_eq!(fs::read(path).unwrap(), bytes);
             assert!(
                 !store
@@ -581,16 +671,101 @@ mod tests {
 
         let repo = tempfile::tempdir().unwrap();
         let store = Store::new(repo.path());
-        let future = repo.path().join(".kyogo/objects/v2");
-        fs::create_dir_all(&future).unwrap();
+        let old_id = store.put_body(&body).unwrap();
+        let old_path = store.object_path(old_id);
+        let old_bytes = fs::read(&old_path).unwrap();
+        let bytes = b"k3\tb\nfuture synthetic text\n";
+        let future_id = ObjectId::digest(bytes);
+        let future_path = path_in_generation(&repo.path().join(".kyogo/objects/v3"), future_id);
+        fs::create_dir_all(future_path.parent().unwrap()).unwrap();
+        fs::write(&future_path, bytes).unwrap();
+
+        for error in [
+            store.read(future_id).unwrap_err(),
+            store.read(old_id).unwrap_err(),
+            store.verify().unwrap_err(),
+            store.put_blob(&Blob("new blob".into())).unwrap_err(),
+            store.put_body(&body).unwrap_err(),
+            store.commit(&event, &[]).unwrap_err(),
+        ] {
+            assert!(matches!(
+                error,
+                Error::Unsupported { component: "object directory version", value } if value == "v3"
+            ));
+        }
+        assert_eq!(fs::read(future_path).unwrap(), bytes);
+        assert_eq!(fs::read(old_path).unwrap(), old_bytes);
+        assert!(!store.object_path(Record::Event(event).id().unwrap()).exists());
+    }
+
+    #[test]
+    fn refuses_known_headers_in_the_wrong_generation_directory() {
+        let repo = tempfile::tempdir().unwrap();
+        let store = Store::new(repo.path());
+        let bytes = b"k1\tb\nmisplaced synthetic text\n";
+        let id = ObjectId::digest(bytes);
+        let path = path_in_generation(&store.version_path(Generation::V2), id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+
+        for error in [store.read(id).unwrap_err(), store.verify().unwrap_err()] {
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{}: invalid record: record version k1 does not match object directory v2",
+                    path.display()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn checks_capacity_before_publishing_and_counts_deduplicated_bytes() {
+        let repo = tempfile::tempdir().unwrap();
+        let store = Store::new(repo.path());
+        let blob = Blob("synthetic shared text".into());
+        let blob_id = store.put_blob(&blob).unwrap();
+        let (mut body, mut event) = request();
+        body.blobs.insert(blob_id);
+        let body_id = Record::Body(body.clone()).id().unwrap();
+        event.bodies = [body_id].into();
+        let event_record = Record::Event(event.clone());
+        let event_id = event_record.id().unwrap();
+        let total_bytes = store.verify().unwrap().total_bytes()
+            + Record::Body(body.clone()).canonical_bytes().unwrap().len() as u64
+            + event_record.canonical_bytes().unwrap().len() as u64;
+        let exact = StoreLimits {
+            max_records: 3,
+            max_bytes: total_bytes,
+        };
+        let too_small = StoreLimits {
+            max_bytes: total_bytes - 1,
+            ..exact
+        };
+
+        let staged = [body.clone(), body];
+        let constrained = store.clone().with_write_limits(too_small);
         assert!(matches!(
-            store.put_body(&body),
-            Err(Error::Unsupported {
-                component: "object directory version",
-                ..
-            })
+            constrained.commit(&event, &staged),
+            Err(Error::CapacityExceeded { operation: "write", records: 3, bytes, .. })
+                if bytes == total_bytes
         ));
-        assert!(!future.with_file_name("v1").exists());
+        assert!(!store.object_path(body_id).exists());
+        assert!(!store.object_path(event_id).exists());
+
+        let exact_writer = store.clone().with_write_limits(exact);
+        assert_eq!(exact_writer.commit(&event, &staged).unwrap(), event_id);
+        let verified = store.verify_with_limits(exact).unwrap();
+        assert_eq!(verified.objects().len(), exact.max_records);
+        assert_eq!(verified.total_bytes(), total_bytes);
+        assert!(matches!(
+            store.verify_with_limits(too_small),
+            Err(Error::CapacityExceeded { operation: "verify", records: 3, bytes, .. })
+                if bytes == total_bytes
+        ));
+
+        assert_eq!(constrained.put_blob(&blob).unwrap(), blob_id);
+        assert_eq!(constrained.commit(&event, &staged).unwrap(), event_id);
     }
 
     #[test]

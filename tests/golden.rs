@@ -1,6 +1,6 @@
 use std::fs;
 
-use kyogo::{Blob, Body, BodyKind, Event, EventKind, Record, Store};
+use kyogo::{Blob, Body, BodyKind, Event, EventKind, ObjectId, Record, Store};
 use sha2::{Digest, Sha256};
 
 const BLOB_ID: &str = "0bd691233e0266cce4f5ed9881da58d3f5f27bd05baa5627404e5e430d2fc9c8";
@@ -86,4 +86,69 @@ fn replays_a_frozen_fixture_without_using_the_writer() {
     assert_eq!(store.read(blob_id).unwrap(), Record::Blob(blob));
     assert_eq!(store.read(body_id).unwrap(), Record::Body(body));
     assert!(!fixture.path().join(".kyogo/.work").exists());
+}
+
+#[test]
+fn replays_frozen_mixed_generations_and_appends_to_the_same_history() {
+    let fixture = tempfile::tempdir().unwrap();
+    let store = Store::new(fixture.path());
+    let legacy = [BLOB_ID, BODY_ID, EVENT_ID].map(|id| id.parse::<ObjectId>().unwrap());
+    let later = [
+        "d86cd1a8c3c155cff1ea729d9ec1dbb73eb9cb206b44ecec33b00f695f1316e3",
+        "d0cd950692e5213898438ab3b6408e90fda8382704f16cdbba045ca421196b9f",
+        "93b8b2fa4f94a9f5b0d51ab44ab18a3c4844403bb506281f98f95fd617230827",
+    ]
+    .map(|id| id.parse::<ObjectId>().unwrap());
+    let later_bytes = [
+        include_bytes!("fixtures/experimental-v2/blob.kyo").as_slice(),
+        include_bytes!("fixtures/experimental-v2/body.kyo").as_slice(),
+        include_bytes!("fixtures/experimental-v2/event.kyo").as_slice(),
+    ];
+    for (generation, ids, records) in [
+        ("v1", legacy, [BLOB_BYTES, BODY_BYTES, EVENT_BYTES]),
+        ("v2", later, later_bytes),
+    ] {
+        for (id, bytes) in ids.into_iter().zip(records) {
+            let name = id.to_string();
+            let path = fixture.path().join(format!(
+                ".kyogo/objects/{generation}/{}/{}.kyo",
+                &name[..2],
+                &name[2..]
+            ));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+    }
+
+    let snapshot = store.verify().unwrap();
+    assert_eq!(snapshot.heads("synthetic-group"), [later[2]].into());
+    assert_eq!(snapshot.reachable_bodies(), [legacy[1], later[1]].into());
+    assert_eq!(snapshot.reachable_blobs(), [legacy[0], later[0]].into());
+    assert_eq!(store.read(legacy[0]).unwrap(), Record::Blob(specimen().0));
+    assert_eq!(
+        store.read(later[0]).unwrap(),
+        Record::Blob(Blob("synthetic v2 blob\n".into()))
+    );
+    assert_eq!(
+        store.read(later[1]).unwrap(),
+        Record::Body(Body {
+            kind: BodyKind::Snapshot,
+            fields: [("c".into(), "synthetic v2 snapshot".into())].into(),
+            blobs: [legacy[0], later[0]].into(),
+        })
+    );
+    let Record::Event(retry) = store.read(later[2]).unwrap() else {
+        panic!("expected the v2 update event");
+    };
+    assert_eq!(store.commit(&retry, &[]).unwrap(), later[2]);
+
+    let next = Event {
+        operation_id: "synthetic-review-3".into(),
+        parents: [later[2]].into(),
+        bodies: [later[1]].into(),
+        ..retry
+    };
+    let id = store.commit(&next, &[]).unwrap();
+    assert!(fs::read(store.object_path(id)).unwrap().starts_with(b"k1\t"));
+    assert_eq!(store.verify().unwrap().heads(&next.target), [id].into());
 }

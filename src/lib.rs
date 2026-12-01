@@ -7,7 +7,7 @@ mod store;
 
 pub use format::{FORMAT_VERSION, MAX_RECORD_BYTES};
 pub use record::{Blob, Body, BodyKind, Event, EventKind, ObjectId, Record};
-pub use store::{Inventory, Store};
+pub use store::{Inventory, Store, StoreLimits};
 
 use std::{io, path::PathBuf};
 
@@ -32,6 +32,17 @@ pub enum Error {
         path: PathBuf,
         #[source]
         source: Box<Error>,
+    },
+    #[error(
+        "{operation} exceeds store limits: {records} objects and {bytes} bytes \
+         (maximum {max_records} objects and {max_bytes} bytes)"
+    )]
+    CapacityExceeded {
+        operation: &'static str,
+        records: usize,
+        bytes: u64,
+        max_records: usize,
+        max_bytes: u64,
     },
     #[error("object {0} has different bytes at its content address")]
     AddressConflict(ObjectId),
