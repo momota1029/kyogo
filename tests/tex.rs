@@ -545,6 +545,7 @@ fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
     retargeted.artifacts[0].citation_ids = [("citation-en".into(), "different-concept".into())].into();
     attempt(&renamed, &retargeted, &table, &context);
     attempt(&renamed, &updated, &table[..1], &context);
+    attempt(&renamed, &updated, &[table[0].clone(), table[0].clone()], &context);
     let mut wrong_scope = table.clone();
     wrong_scope[0].side = "ja".into();
     attempt(&renamed, &updated, &wrong_scope, &context);
@@ -563,6 +564,8 @@ fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
         "confirm-rename", "bounds", "mechanical", "basis.json", "review.json", "renames.json",
     ])).unwrap();
     let RenameOutcome::Confirmed { receipt } = completed else { panic!("{completed:?}") };
+    assert_eq!(domain.confirm_tex_rename("bounds", "mechanical", &basis, base, &updated, &context, &table).unwrap(),
+        completed);
     let history = domain.replay().unwrap();
     assert_eq!(history.len(), 3);
     assert_eq!(history[&revision].confirmation, None);
@@ -578,4 +581,99 @@ fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
     assert_eq!(record.after, basis);
     assert_eq!(record.witness.iter().map(|entry| entry.occurrences.len()).sum::<usize>(), 4);
     assert_eq!(domain.status_tex("bounds", base, &updated, &context).unwrap().kind, StatusKind::Confirmed);
+    let mut revised = group;
+    revised.sides.get_mut("en").unwrap().members.get_mut("en").unwrap().role = "translation".into();
+    let new_head = domain.revise("change-role", &[receipt].into(), &revised).unwrap();
+    let basis = domain.prepare_tex("bounds", base, &updated, &context).unwrap();
+    assert!(matches!(domain.confirm_tex_rename("bounds", "after-revision", &basis, base, &updated, &context, &table).unwrap(),
+        RenameOutcome::NeedsReview { .. }));
+    assert_eq!(domain.heads("bounds").unwrap(), [new_head].into());
+}
+
+#[test]
+fn explicit_tex_binder_macro_and_glossary_renames_require_unique_scopes() {
+    use kyogo::{Store, correspondence::{
+        ArtifactKind, Correspondence, Evidence, GroupRevision, Member, RenameNamespace, RenameOutcome,
+        ReviewContext, ReviewSources, ScopedRename, Side, tex::{TexInput, TexTerm},
+    }};
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let mut en = english(base);
+    let mut ja = japanese(base);
+    let source = EN.replace(r"\begin{document}", "\\newcommand{\\kyogoOld}{b}\n\\begin{document}")
+        .replace("For each", r"The ceiling is fixed. $\forall x, x + y = y + x$. $\kyogoOld$. For each");
+    put(base, "en/main.tex", &source);
+    confirm_ids(base, &mut en);
+    confirm_ids(base, &mut ja);
+    let en_key = theorem_key(&en);
+    let group = GroupRevision {
+        group_id: "notation".into(), retired: false,
+        sides: [("en", &en), ("ja", &ja)].map(|(side, registration)| (side.into(), Side {
+            artifact: registration.artifact.clone(), kind: ArtifactKind::Tex, language: Some(side.into()),
+            members: [(side.into(), Member {
+                unit: theorem_key(registration), role: "statement".into(), scope: "claim".into(), ordinal: None,
+            })].into(),
+        })).into(),
+    };
+    let context = ReviewContext {
+        ruleset: "synthetic-1".into(), symbol_table_revision: None, glossary_revision: None,
+        shared_heads: Default::default(),
+    };
+    let review = |word: &str| ReviewSources {
+        tex: Some(TexInput { artifacts: vec![en.clone(), ja.clone()] }),
+        tex_terms: vec![TexTerm { unit: en_key.clone(), concept: "bound".into(), spelling: word.into() }],
+        ..Default::default()
+    };
+    let rename = |namespace, scope: &str, id: &str, old: &str, new: &str| ScopedRename {
+        side: "en".into(), namespace, scope: scope.into(), identity: id.into(), old: old.into(), new: new.into(),
+    };
+    let mut permitted = vec![
+        rename(RenameNamespace::TexBinder, &format!("{}.formula.0", en_key.unit), "binder.0", "x", "t"),
+        rename(RenameNamespace::TexMacro, &en_key.artifact, "0", "kyogoOld", "kyogoNew"),
+        rename(RenameNamespace::TexTerm, &en_key.unit, "bound", "ceiling", "limit"),
+    ];
+    let store = Store::new(base);
+    let domain = Correspondence::new(&store);
+    domain.revise("register", &Default::default(), &group).unwrap();
+    let initial = review("ceiling");
+    let old = domain.prepare_sources("notation", base, &initial, &context).unwrap();
+    let prior = domain.confirm_sources("notation", "human", &old, base, &initial, &context, &Evidence {
+        method: "human".into(), actor: "synthetic".into(), note: "baseline".into(),
+    }).unwrap();
+
+    let renamed = source.replace("ceiling", "limit").replace("kyogoOld", "kyogoNew")
+        .replace("x, x + y = y + x", "t, t + y = y + t");
+    let attempt = |text: &str, input: &ReviewSources, permitted: &[ScopedRename]|{
+        put(base, "en/main.tex", text);
+        let basis = domain.prepare_sources("notation", base, input, &context).unwrap();
+        domain.confirm_sources_rename("notation", "rename", &basis, base, input, &context, permitted).unwrap()
+    };
+    let updated = review("limit");
+    for (text, table) in [
+        (renamed.replace("t, t + y = y + t", "y, y + y = y + y"), {
+            let mut captured = permitted.clone();
+            captured[0].new = "y".into();
+            captured
+        }),
+        (renamed.replace("t, t + y = y + t", "t, t + y = y + x"), permitted.clone()),
+        (renamed.replace(r"\newcommand{\kyogoNew}{b}", r"\newcommand{\kyogoNew}{c}"), permitted.clone()),
+        (renamed.replace("limit is", "limit was"), permitted.clone()),
+    ] {
+        assert!(matches!(attempt(&text, &updated, &table), RenameOutcome::NeedsReview { .. }), "{text}");
+    }
+    let mut duplicate_term = updated.clone();
+    duplicate_term.tex_terms.push(TexTerm { unit: en_key.clone(), concept: "other".into(), spelling: "limit".into() });
+    assert!(matches!(attempt(&renamed, &duplicate_term, &permitted), RenameOutcome::NeedsReview { .. }));
+    assert_eq!(domain.heads("notation").unwrap(), [prior].into());
+
+    let renamed = renamed.replace("thm:upper-bounds", "thm:ceiling");
+    permitted.push(rename(RenameNamespace::TexLabel, &en_key.artifact, &en_key.unit, "thm:upper-bounds", "thm:ceiling"));
+    let result = attempt(&renamed, &updated, &permitted);
+    let RenameOutcome::Confirmed { receipt } = result else { panic!("{result:?}") };
+    let history = domain.replay().unwrap();
+    let witness = &history[&receipt].confirmation.as_ref().unwrap().mechanical.as_ref().unwrap().witness;
+    assert_eq!(witness.len(), 4);
+    assert_eq!(witness.iter().find(|entry| entry.rename.namespace == RenameNamespace::TexBinder)
+        .unwrap().occurrences.len(), 3);
 }

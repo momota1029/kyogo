@@ -10,8 +10,8 @@ mod observe;
 mod resolve;
 mod syntax;
 
-pub use capture::TexInput;
-pub(crate) use capture::capture;
+pub use capture::{TexInput, TexTerm};
+pub(crate) use capture::{capture, capture_with_terms};
 pub use extract::{ProofBasis, TexProof, TexStatement};
 pub use math::{Atom, Formula, MathMode, MathRow};
 pub use observe::{TexCandidate, TexObservation, observe};

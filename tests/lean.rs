@@ -212,7 +212,10 @@ fn mixed_rename_observes_lean_constants_and_definition_closure() {
     fixture(base, version);
     let lean_path = base.join("Synthetic/Main.lean");
     let old = r#"namespace Synthetic
-def finish (n : Nat) : Nat := n + 1
+class Marker where
+  value : Nat
+instance marker : Marker := ⟨1⟩
+def finish (n : Nat) : Nat := n + Marker.value
 theorem checked (n : Nat) : finish n = Synthetic.finish n := rfl
 end Synthetic
 "#;
@@ -255,6 +258,7 @@ end Synthetic
         registration.declarations.push(TrackedDeclaration { unit: "definition".into(), name: Name::from_dotted(helper) });
         ReviewSources {
             tex: Some(tex.clone()),
+            tex_terms: Vec::new(),
             lean: vec![LeanReviewInput {
                 package: ".".into(), toolchain: toolchain_dir(version).unwrap(), build, registration,
             }],
@@ -290,10 +294,13 @@ end Synthetic
     }));
 
     for changed in [
-        next.replace("n + 1", "n + 2"),
+        next.replace("n + Marker.value", "n + Marker.value + 1"),
+        next.replace("⟨1⟩", "⟨2⟩"),
         next.replace("(n : Nat) : done n", "(done : Nat → Nat) (n : Nat) : done n")
             .replace(" = Synthetic.done n", " = done n"),
         next.replace("theorem witness (n : Nat)", "theorem witness [Inhabited Nat] (n : Nat)"),
+        next.replace("theorem witness (n : Nat) : done n = Synthetic.done n",
+            "theorem witness (m : Nat) : done m = Synthetic.done m"),
         next.replace(":= rfl", ":= by sorry"),
     ] {
         fs::write(&lean_path, &changed).unwrap();
@@ -304,7 +311,12 @@ end Synthetic
     }
 
     fs::write(&lean_path, &next).unwrap();
-    let input = review("Synthetic.witness", "Synthetic.done", build(base, &toolchain).unwrap());
+    let verified_build = build(base, &toolchain).unwrap();
+    let unknown = review("Synthetic.witness", "Synthetic.missing", verified_build.clone());
+    assert!(matches!(attempt(&unknown).1, RenameOutcome::NeedsReview {
+        reason: RenameReviewReason::IncompleteObservation { .. },
+    }));
+    let input = review("Synthetic.witness", "Synthetic.done", verified_build);
     let (basis, completed) = attempt(&input);
     let RenameOutcome::Confirmed { receipt } = completed else { panic!("{completed:?}") };
     let history = domain.replay().unwrap();

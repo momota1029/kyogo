@@ -300,13 +300,30 @@ impl<'a> Correspondence<'a> {
         if heads.len() != 1 {
             return needs(NoUniqueConfirmation);
         }
-        let state = &history.states[heads.first().unwrap()];
+        let receipt = *heads.first().unwrap();
+        let state = &history.states[&receipt];
         let revision = &state.head.revision;
         if revision.retired || state.head.confirmation.is_none() {
             return needs(NoUniqueConfirmation);
         }
         validate_shared(self.store, &history.inventory, context, &target)?;
+        if context.shared_heads.iter().any(|(target, heads)| history.inventory.heads(target) != *heads) {
+            return needs(ReviewBasisChanged);
+        }
         let capture = input.capture(revision)?;
+        let published = state.head.confirmation.as_ref().and_then(|confirmation| confirmation.mechanical.as_ref());
+        if let Some(published) = published
+            && history.inventory.events()[&receipt].operation_id == operation
+            && &published.after == expected
+            && permitted.len() == published.witness.len()
+            && permitted.iter().collect::<BTreeSet<_>>()
+                == published.witness.iter().map(|entry| &entry.rename).collect()
+        {
+            let parent = &history.states[expected.heads.first().unwrap()];
+            if basis(parent, expected.heads.clone(), context, &capture) == *expected {
+                return Ok(RenameOutcome::Confirmed { receipt });
+            }
+        }
         let current = basis(state, heads, context, &capture);
         if &current != expected {
             return needs(ReviewBasisChanged);

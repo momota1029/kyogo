@@ -31,6 +31,8 @@ pub struct ReviewSources {
     pub tex: Option<TexInput>,
     #[serde(default)]
     pub lean: Vec<LeanReviewInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tex_terms: Vec<tex::TexTerm>,
 }
 
 pub(in crate::correspondence) fn capture(
@@ -38,7 +40,7 @@ pub(in crate::correspondence) fn capture(
 ) -> Result<Capture> {
     let empty_tex = TexInput { artifacts: Vec::new() };
     let tex_input = input.tex.as_ref().unwrap_or(&empty_tex);
-    let mut capture = tex::capture(group, base, tex_input)?;
+    let mut capture = tex::capture_with_terms(group, base, tex_input, &input.tex_terms)?;
     capture.digest = ObjectId::digest(canonical_json(&("kyogo-native-review-1", input))?.as_bytes());
     let mut ids: BTreeSet<_> = tex_input.artifacts.iter().map(|item| item.artifact.as_str()).collect();
     let base = base.canonicalize().map_err(|error| crate::Error::io(base, error))?;
@@ -186,18 +188,17 @@ fn resolved_names(
         }
         Some(ResolvedName {
             namespace: RenameNamespace::LeanDeclaration, scope: unit.artifact.clone(), identity: unit.unit.clone(),
-            spelling: spelling.into(), canonical: Some(canonical), bytes: Some((left, right)),
+            spelling: spelling.into(), canonical: Some(canonical), bytes: (left, right),
         })
     }).try_fold(Vec::new(), |mut out, name| {
-        if out.last().and_then(|prior: &ResolvedName| prior.bytes)
-            .is_some_and(|(_, end)| end > name.bytes.unwrap().0)
+        if out.last().is_some_and(|prior: &ResolvedName| prior.bytes.1 > name.bytes.0)
         {
             return None;
         }
         out.push(name);
         Some(out)
     })?;
-    let anchor = Some((declaration_bytes[0].checked_sub(start)?, declaration_bytes[1].checked_sub(start)?));
+    let anchor = (declaration_bytes[0].checked_sub(start)?, declaration_bytes[1].checked_sub(start)?);
     names.iter().any(|name| name.bytes == anchor && name.identity == declaration.unit.unit).then_some(names)
 }
 

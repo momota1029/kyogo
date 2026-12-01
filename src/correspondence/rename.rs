@@ -16,6 +16,8 @@ pub enum RenameNamespace {
     TexLabel,
     TexCitation,
     TexMacro,
+    TexBinder,
+    TexTerm,
     LeanDeclaration,
 }
 
@@ -43,7 +45,7 @@ pub struct ResolvedName {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
     /// Half-open UTF-8 byte range in the captured statement blob.
-    pub bytes: Option<(usize, usize)>,
+    pub bytes: (usize, usize),
 }
 
 impl ResolvedName {
@@ -74,12 +76,11 @@ impl ResolvedClaim {
             if name.scope.is_empty() || name.identity.is_empty() || name.spelling.is_empty() {
                 return Err(invalid("resolved name requires a scope, identity and spelling"));
             }
-            if let Some((start, end)) = name.bytes {
-                if start < previous_end || raw.get(start..end) != Some(&name.spelling) {
-                    return Err(invalid("invalid resolved name range"));
-                }
-                previous_end = end;
+            let (start, end) = name.bytes;
+            if start < previous_end || raw.get(start..end) != Some(&name.spelling) {
+                return Err(invalid("invalid resolved name range"));
             }
+            previous_end = end;
         }
         Ok(())
     }
@@ -87,7 +88,7 @@ impl ResolvedClaim {
     fn text<'a>(&self, raw: &'a str) -> Vec<&'a str> {
         let mut start = 0;
         let mut parts = Vec::new();
-        for (left, right) in self.names.iter().filter_map(|name| name.bytes) {
+        for (left, right) in self.names.iter().map(|name| name.bytes) {
             parts.push(&raw[start..left]);
             start = right;
         }
@@ -188,7 +189,7 @@ pub(super) fn compare(
             return Err(StatementChanged { unit: unit.clone() });
         }
         for (index, (old_name, new_name)) in left.names.iter().zip(&right.names).enumerate() {
-            if old_name.key() != new_name.key() || old_name.bytes.is_some() != new_name.bytes.is_some() {
+            if old_name.key() != new_name.key() {
                 return Err(ResolutionChanged { unit: unit.clone() });
             }
             for (names, name) in [(&mut old_names, old_name), (&mut new_names, new_name)] {

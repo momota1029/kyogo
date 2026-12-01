@@ -109,7 +109,7 @@ fn ranges(pieces: &[Piece<'_>], bytes: Range<usize>) -> Vec<TexRange> {
     }).collect()
 }
 
-fn tokenize<'a>(text: &'a str, offset: usize, tokens: &mut Vec<Token<'a>>) {
+pub(super) fn tokenize<'a>(text: &'a str, offset: usize, tokens: &mut Vec<Token<'a>>) {
     let mut chars = text.char_indices().peekable();
     while let Some((start, character)) = chars.next() {
         let kind = match character {

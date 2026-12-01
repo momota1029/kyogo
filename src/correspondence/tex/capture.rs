@@ -25,7 +25,22 @@ pub struct TexInput {
     pub artifacts: Vec<TexRegistration>,
 }
 
+/// One concept and its literal word spelling, scoped to one registered theorem.
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TexTerm {
+    pub unit: UnitKey,
+    pub concept: String,
+    pub spelling: String,
+}
+
 pub(crate) fn capture(group: &GroupRevision, base: &Path, input: &TexInput) -> Result<Capture> {
+    capture_with_terms(group, base, input, &[])
+}
+
+pub(crate) fn capture_with_terms(
+    group: &GroupRevision, base: &Path, input: &TexInput, terms: &[TexTerm],
+) -> Result<Capture> {
     let mut registrations = BTreeMap::new();
     for registration in &input.artifacts {
         if registrations.insert(&registration.artifact, registration).is_some() {
@@ -56,7 +71,7 @@ pub(crate) fn capture(group: &GroupRevision, base: &Path, input: &TexInput) -> R
             for candidate in view.candidates {
                 let Some(unit) = candidate.unit else { continue };
                 let observation = match (candidate.statement, candidate.diagnostics.first()) {
-                    (Some(statement), None) => statement_snapshot(unit.clone(), statement, registration, basis, &sources, guard)?,
+                    (Some(statement), None) => statement_snapshot(unit.clone(), statement, registration, basis, &sources, guard, terms)?,
                     (_, Some(issue)) => unknown(issue),
                     _ => Observation::Unknown(UnknownReason::Unsupported {
                         diagnostic: "the TeX statement could not be extracted".into(),
@@ -152,6 +167,7 @@ impl Claim<'_> {
 fn statement_snapshot(
     unit: UnitKey, statement: TexStatement, registration: &TexRegistration,
     basis: &SourceBasis, sources: &BTreeMap<&str, (&str, ObjectId)>, guard: Option<ObjectId>,
+    terms: &[TexTerm],
 ) -> Result<Observation> {
     let mut references = BTreeMap::new();
     let title = normal(&statement.title, &registration.equation_ids, &mut references);
@@ -171,8 +187,10 @@ fn statement_snapshot(
         Some(ObjectId::digest(canonical_json(&proofs)?.as_bytes()).to_string())
     };
     let resolved_claim = match guard {
-        Some(guard) => super::rename::statement(&unit, &statement, sources, &normalized, &registration.equation_ids, guard)?,
-        None => None,
+        Some(guard) if !statement.proof_ambiguous => {
+            super::rename::statement(&unit, &statement, sources, &registration.equation_ids, guard, terms)?
+        }
+        _ => None,
     };
     Claim {
         locator, normalized, resolved_claim, references, ranges: &statement.claim_ranges,
