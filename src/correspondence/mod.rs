@@ -1,4 +1,6 @@
-//! Symmetric correspondence groups with synthetic and TeX observations.
+//! Symmetric correspondence groups and source observations.
+
+pub mod lean;
 
 mod history;
 mod model;

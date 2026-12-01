@@ -2,6 +2,7 @@ use std::{collections::{BTreeMap, BTreeSet}, env, fs, path::Path, process::ExitC
 
 use kyogo::{Error, ObjectId, Store};
 use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, ReviewBasis, ReviewContext, SyntheticInput};
+use kyogo::correspondence::lean::{self, BuildReceipt, LeanError, LeanRegistration, LeanToolchain};
 use kyogo::correspondence::tex::{self, TexInput, TexRegistration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -11,6 +12,8 @@ Usage: kyogo [--root DIR] COMMAND
   status GROUP REVIEW.json
   diff GROUP REVIEW.json
   tex-scan REGISTRATION.json
+  lean-build TOOLCHAIN_DIR
+  lean-scan TOOLCHAIN_DIR BUILD.json REGISTRATION.json
   prepare GROUP REVIEW.json
   confirm GROUP OPERATION BASIS.json REVIEW.json EVIDENCE.json
   resolve GROUP OPERATION SELECTED_HEAD HEAD HEAD [HEAD ...]
@@ -29,6 +32,8 @@ enum CliError {
     Output(#[from] serde_json::Error),
     #[error(transparent)]
     Store(#[from] Error),
+    #[error(transparent)]
+    Lean(#[from] LeanError),
 }
 
 #[derive(Deserialize)]
@@ -48,6 +53,12 @@ fn main() -> ExitCode {
                 CliError::Usage | CliError::Json { .. } => 2,
                 CliError::Read { .. } | CliError::Output(_) => 5,
                 CliError::Store(error) => exit_status(error),
+                CliError::Lean(error) => match error {
+                    LeanError::Registration(_) => 2,
+                    LeanError::Stale(_) => 3,
+                    LeanError::Unsupported(_) | LeanError::UnknownDeclaration(_) | LeanError::Process { .. } => 4,
+                    LeanError::Io { .. } | LeanError::Protocol(_) => 5,
+                },
             })
         }
     }
@@ -87,6 +98,16 @@ fn run(args: &[String]) -> Result<(), CliError> {
                 Review::Tex { tex, context } => domain.prepare_tex(group, root, &tex, &context)?,
             };
             output(&basis)
+        }
+        [cmd, toolchain] if cmd == "lean-build" => {
+            let toolchain = LeanToolchain::open(Path::new(toolchain))?;
+            output(&lean::build(root, &toolchain)?)
+        }
+        [cmd, toolchain, receipt, registration] if cmd == "lean-scan" => {
+            let toolchain = LeanToolchain::open(Path::new(toolchain))?;
+            let receipt: BuildReceipt = load(receipt)?;
+            let registration: LeanRegistration = load(registration)?;
+            output(&lean::observe(root, &toolchain, &receipt, &registration)?)
         }
         [cmd, file] if cmd == "tex-scan" => {
             let registration: TexRegistration = load(file)?;

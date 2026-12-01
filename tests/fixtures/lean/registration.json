@@ -1,0 +1,67 @@
+{
+  "artifact": "synthetic",
+  "module": [
+    {
+      "kind": "string",
+      "value": "Synthetic"
+    },
+    {
+      "kind": "string",
+      "value": "Main"
+    }
+  ],
+  "declarations": [
+    {
+      "unit": "reflexivity",
+      "name": [
+        {
+          "kind": "string",
+          "value": "Synthetic"
+        },
+        {
+          "kind": "string",
+          "value": "同じ"
+        }
+      ]
+    },
+    {
+      "unit": "bounds",
+      "name": [
+        {
+          "kind": "string",
+          "value": "Synthetic"
+        },
+        {
+          "kind": "string",
+          "value": "bound_eq"
+        }
+      ]
+    },
+    {
+      "unit": "value",
+      "name": [
+        {
+          "kind": "string",
+          "value": "Synthetic"
+        },
+        {
+          "kind": "string",
+          "value": "value"
+        }
+      ]
+    },
+    {
+      "unit": "unfinished",
+      "name": [
+        {
+          "kind": "string",
+          "value": "Synthetic"
+        },
+        {
+          "kind": "string",
+          "value": "unfinished"
+        }
+      ]
+    }
+  ]
+}
