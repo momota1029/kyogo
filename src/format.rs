@@ -9,16 +9,19 @@ pub const FORMAT_VERSION: u8 = Generation::WRITE as u8;
 pub(crate) enum Generation {
     V1 = 1,
     V2 = 2,
+    V3 = 3,
 }
 
 impl Generation {
     pub(crate) const WRITE: Self = Self::V1;
-    pub(crate) const READABLE: [Self; 2] = [Self::V1, Self::V2];
+    pub(crate) const SCHEMA: Self = Self::V3;
+    pub(crate) const READABLE: [Self; 3] = [Self::V1, Self::V2, Self::V3];
 
     pub(crate) fn directory(self) -> &'static str {
         match self {
             Self::V1 => "v1",
             Self::V2 => "v2",
+            Self::V3 => "v3",
         }
     }
 
@@ -26,6 +29,7 @@ impl Generation {
         match self {
             Self::V1 => "k1",
             Self::V2 => "k2",
+            Self::V3 => "k3",
         }
     }
 }
@@ -154,13 +158,19 @@ fn value(input: &str) -> Result<String> {
 pub(crate) struct Encoded {
     pub id: ObjectId,
     pub bytes: Vec<u8>,
+    pub generation: Generation,
 }
 
 pub(crate) fn encode(record: &Record) -> Result<Encoded> {
-    let bytes = record.canonical_bytes()?;
+    encode_for(record, Generation::WRITE)
+}
+
+pub(crate) fn encode_for(record: &Record, generation: Generation) -> Result<Encoded> {
+    let bytes = record.canonical_bytes_for(generation)?;
     Ok(Encoded {
         id: ObjectId::digest(&bytes),
         bytes,
+        generation,
     })
 }
 
@@ -185,7 +195,9 @@ pub(crate) fn decode(generation: Generation, expected: ObjectId, bytes: &[u8]) -
         )));
     }
     match generation {
-        Generation::V1 | Generation::V2 => decode_text(generation, kind, payload, bytes),
+        Generation::V1 | Generation::V2 | Generation::V3 => {
+            decode_text(generation, kind, payload, bytes)
+        }
     }
 }
 
@@ -338,7 +350,7 @@ mod tests {
     #[test]
     fn reports_unknown_versions_and_kinds() {
         for (component, text) in [
-            ("record version", "k3\tb\n"),
+            ("record version", "k4\tb\n"),
             ("record kind", "k1\tz\n"),
             ("body kind", "k1\td\tz\n"),
             ("event kind", "k1\te\tz\n"),

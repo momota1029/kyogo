@@ -45,6 +45,7 @@ pub struct Inventory {
     blobs: BTreeSet<ObjectId>,
     bodies: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
     events: BTreeMap<ObjectId, Event>,
+    schema_objects: BTreeSet<ObjectId>,
     operations: BTreeMap<String, ObjectId>,
     heads: BTreeMap<String, BTreeSet<ObjectId>>,
     size: u64,
@@ -85,6 +86,10 @@ impl Inventory {
             .into_iter()
             .flat_map(|id| self.bodies[&id].iter().copied())
             .collect()
+    }
+
+    pub(crate) fn is_schema(&self, id: ObjectId) -> bool {
+        self.schema_objects.contains(&id)
     }
 
     fn replay(&mut self) -> Result<()> {
@@ -299,18 +304,26 @@ impl Store {
     /// the blobs, bodies, and one event in that order. An identical retry returns
     /// its original receipt even if the guarded targets have since advanced.
     pub fn commit_batch(&self, event: &Event, batch: &CommitBatch<'_>) -> Result<ObjectId> {
-        self.commit_with(event, batch, |_| {})
+        if event.target.starts_with("group/") {
+            return Err(Error::SchemaRequired(event.target.clone()));
+        }
+        self.commit_with(event, batch, Generation::WRITE, |_| {})
+    }
+
+    pub(crate) fn commit_schema(&self, event: &Event, batch: &CommitBatch<'_>) -> Result<ObjectId> {
+        self.commit_with(event, batch, Generation::SCHEMA, |_| {})
     }
 
     fn commit_with(
         &self,
         event: &Event,
         batch: &CommitBatch<'_>,
+        generation: Generation,
         after_publish: impl Fn(Publication),
     ) -> Result<ObjectId> {
         let _lock = self.exclusive_lock()?;
         let inventory = self.scan(None)?;
-        let encoded = format::encode(&Record::Event(event.clone()))?;
+        let encoded = format::encode_for(&Record::Event(event.clone()), generation)?;
         let prior = match inventory.operations.get(&event.operation_id) {
             Some(&prior) if inventory.events[&prior] == *event => Some(prior),
             Some(_) => return Err(Error::OperationReuse(event.operation_id.clone())),
@@ -337,7 +350,7 @@ impl Store {
                 }
                 referenced_blobs.insert(id);
             }
-            let encoded = format::encode(&Record::Body(body.clone()))?;
+            let encoded = format::encode_for(&Record::Body(body.clone()), generation)?;
             if !event.bodies.contains(&encoded.id) {
                 return Err(Error::invalid(format!(
                     "operation does not reference body {}",
@@ -448,7 +461,7 @@ impl Store {
             ));
         }
         let objects = self.objects_path();
-        let version = self.version_path(Generation::WRITE);
+        let version = self.version_path(encoded.generation);
         let path = path_in_generation(&version, encoded.id);
         let shard = path.parent().unwrap();
         for directory in [&objects, &version, shard] {
@@ -534,6 +547,9 @@ impl Store {
                     return Err(Error::AddressConflict(id));
                 }
                 inventory.size += length;
+                if generation == Generation::SCHEMA {
+                    inventory.schema_objects.insert(id);
+                }
                 match record {
                     Record::Blob(_) => {
                         inventory.blobs.insert(id);
@@ -605,7 +621,7 @@ mod tests {
         };
         let (body, event) = request();
         Store::new(path)
-            .commit_with(&event, &CommitBatch { bodies: &[body], ..CommitBatch::default() }, |point| {
+            .commit_with(&event, &CommitBatch { bodies: &[body], ..CommitBatch::default() }, Generation::WRITE, |point| {
                 if point == stop_at {
                     exit(71);
                 }
@@ -678,7 +694,7 @@ mod tests {
     fn refuses_updates_when_an_unknown_required_format_is_present() {
         let (body, event) = request();
         for (component, bytes) in [
-            ("record version", b"k3\tb\n".as_slice()),
+            ("record version", b"k4\tb\n".as_slice()),
             ("body row", b"k1\td\ts\nz\tnew\n".as_slice()),
         ] {
             let repo = tempfile::tempdir().unwrap();
@@ -713,9 +729,9 @@ mod tests {
         let old_id = store.put_body(&body).unwrap();
         let old_path = store.object_path(old_id);
         let old_bytes = fs::read(&old_path).unwrap();
-        let bytes = b"k3\tb\nfuture synthetic text\n";
+        let bytes = b"k4\tb\nfuture synthetic text\n";
         let future_id = ObjectId::digest(bytes);
-        let future_path = path_in_generation(&repo.path().join(".kyogo/objects/v3"), future_id);
+        let future_path = path_in_generation(&repo.path().join(".kyogo/objects/v4"), future_id);
         fs::create_dir_all(future_path.parent().unwrap()).unwrap();
         fs::write(&future_path, bytes).unwrap();
 
@@ -729,7 +745,7 @@ mod tests {
         ] {
             assert!(matches!(
                 error,
-                Error::Unsupported { component: "object directory version", value } if value == "v3"
+                Error::Unsupported { component: "object directory version", value } if value == "v4"
             ));
         }
         assert_eq!(fs::read(future_path).unwrap(), bytes);

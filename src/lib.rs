@@ -3,6 +3,7 @@
 mod format;
 mod layout;
 mod record;
+mod schema;
 mod store;
 
 pub use format::{FORMAT_VERSION, MAX_RECORD_BYTES};
@@ -46,6 +47,10 @@ pub enum Error {
     },
     #[error("object {0} has different bytes at its content address")]
     AddressConflict(ObjectId),
+    #[error("invalid logical schema: {0}")]
+    InvalidSchema(String),
+    #[error("target {0} requires a typed correspondence operation")]
+    SchemaRequired(String),
     #[error("event refers to missing object {0}")]
     MissingObject(ObjectId),
     #[error("staged blob {0} is not referenced by a staged body")]
