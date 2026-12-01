@@ -13,5 +13,6 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
+tojihimo = { git = "https://github.com/momota1029/tojihimo", rev = "569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b" }
 
 [workspace]
