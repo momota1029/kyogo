@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{BodyKind, Error, ObjectId, Record, Result, Store, schema::{self, Payload, invalid}};
-use super::super::{ArtifactKind, GroupRevision, RenameReviewReason, ReviewBasis, ScopedRename,
+use super::super::{ArtifactKind, GroupRevision, RenameNamespace, RenameReviewReason, ReviewBasis, ScopedRename,
     StatementSnapshot, UnitKey, history::{State, read_blob}, rename, synthetic::closure};
 use super::wire::*;
 
@@ -302,24 +302,50 @@ fn read_table<T: Payload>(store: &Store, id: ObjectId) -> Result<T> {
 }
 
 fn fill_tables(store: &Store, request: &mut ReviewRequestV1, current: &Claims<'_>, old: &Claims<'_>) -> Result<()> {
+    let mut artifact_sides: BTreeMap<_, _> = request.removed_members.values()
+        .map(|member| (&member.identity.artifact, &member.side)).collect();
+    for (id, side) in &request.sides {
+        artifact_sides.extend(side.members.values().map(|member| (&member.identity.artifact, id)));
+    }
+    let mut symbols = BTreeSet::new();
+    let mut glossary = BTreeSet::new();
+    for (unit, (snapshot, _)) in current.iter().chain(old) {
+        let Some(&side) = artifact_sides.get(&unit.artifact) else { continue; };
+        for name in snapshot.resolved_claim.iter().flat_map(|claim| &claim.names) {
+            if name.namespace == RenameNamespace::TexTerm {
+                glossary.insert(ScopedGlossaryEntry {
+                    side: side.clone(), scope: name.scope.clone(), concept: name.identity.clone(),
+                    spelling: name.spelling.clone(),
+                });
+            } else {
+                symbols.insert(ScopedSymbolEntry {
+                    side: side.clone(), namespace: name.namespace, scope: name.scope.clone(),
+                    identity: name.identity.clone(), spelling: name.spelling.clone(),
+                });
+            }
+        }
+    }
     let relevant = |side: &str, scope: &str, spelling: &str| {
-        request.sides.get(side).is_some_and(|input| input.members.values().any(|member| {
-            member.scope == scope && [current.get(&member.identity), old.get(&member.identity)]
-                .into_iter().flatten().any(|(_, raw)| raw.contains(spelling))
+        !spelling.is_empty() && request.sides.get(side).is_some_and(|input| input.members.values().any(|member| {
+            (member.scope == scope || member.identity.artifact == scope || member.identity.unit == scope)
+                && excerpts_of(&member.current).chain(member.previous.iter().flat_map(excerpts_of))
+                    .any(|id| request.excerpts[id].text.contains(spelling))
         }))
     };
     if let Some(id) = request.basis.context.symbol_table_revision {
         let table: SymbolTableV1 = read_table(store, id)?;
-        request.symbols = table.entries.into_iter().filter(|entry| {
-            !entry.spelling.is_empty() && relevant(&entry.side, &entry.scope, &entry.spelling)
-        }).collect();
+        symbols.extend(table.entries.into_iter().filter(|entry| {
+            relevant(&entry.side, &entry.scope, &entry.spelling)
+        }));
     }
     if let Some(id) = request.basis.context.glossary_revision {
         let table: GlossaryV1 = read_table(store, id)?;
-        request.glossary = table.entries.into_iter().filter(|entry| {
-            !entry.spelling.is_empty() && relevant(&entry.side, &entry.scope, &entry.spelling)
-        }).collect();
+        glossary.extend(table.entries.into_iter().filter(|entry| {
+            relevant(&entry.side, &entry.scope, &entry.spelling)
+        }));
     }
+    request.symbols = symbols.into_iter().collect();
+    request.glossary = glossary.into_iter().collect();
     Ok(())
 }
 

@@ -181,7 +181,7 @@ fn run(args: &[String]) -> Result<(), CliError> {
         {
             let review: Review = load(review)?;
             let options: ReviewOptions = load(options)?;
-            let request: ReviewRequestV1 = load_bounded(request, MAX_REQUEST_BYTES)?;
+            let request: ReviewRequestV1 = load_bounded(request, MAX_REQUEST_BYTES + 1)?;
             let response: ReviewResponseV1 = load_bounded(response, MAX_RESPONSE_BYTES)?;
             let (observation, context) = review.observation(root);
             output(&domain.review(group, observation, context, &options).import_response(

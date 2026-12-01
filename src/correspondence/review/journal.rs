@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{BodyKind, Event, EventKind, Inventory, ObjectId, Record, Result, Store, schema::{self, Payload, invalid}};
 use super::super::{
     Confirmation, Evidence, GroupRevision, ReviewBasis, StatementSnapshot, UnitKey,
-    history::{State, read_blob, validate_shared}, model::validate_id,
+    history::{History, State, read_blob, validate_shared}, model::validate_id,
 };
 use super::{response::{ReviewSummary, validate_answers}, wire::*};
 
@@ -67,26 +67,29 @@ pub(super) fn journal_target(group: &str, basis_digest: ObjectId) -> String {
 pub(in crate::correspondence) fn read_journal(
     store: &Store, inventory: &Inventory, receipt: ObjectId, event: &Event,
 ) -> Result<ReviewJournalEntry> {
-    if !inventory.is_schema(receipt) || event.kind != EventKind::Update || event.bodies.len() != 1 {
-        return Err(invalid("review journal requires a typed update with one body"));
+    if !inventory.is_schema(receipt) || event.kind != EventKind::Update {
+        return Err(invalid("review journal requires a typed update"));
     }
     validate_id("operation", &event.operation_id)?;
-    let id = *event.bodies.first().unwrap();
-    let Record::Body(body) = store.read(id)? else { return Err(invalid("missing review journal body")); };
-    if !inventory.is_schema(id) {
-        return Err(invalid("expected a typed review journal body"));
+    let mut entry = None;
+    for &id in &event.bodies {
+        let body = read_typed_body(store, inventory, id)?;
+        match body.kind {
+            BodyKind::Diff if entry.is_none() => entry = Some(schema::decode(&body, |id| read_blob(store, id))?),
+            BodyKind::Snapshot => {}
+            _ => return Err(invalid("unexpected review journal body")),
+        }
     }
-    schema::decode(&body, |id| read_blob(store, id))
+    entry.ok_or_else(|| invalid("missing review journal entry"))
 }
 
 pub(in crate::correspondence) fn validate_journal(
-    store: &Store, inventory: &Inventory, event: &Event, entry: &ReviewJournalEntry,
-    states: &BTreeMap<ObjectId, State>, entries: &BTreeMap<ObjectId, ReviewJournalEntry>,
+    store: &Store, event: &Event, entry: &ReviewJournalEntry, history: &History,
 ) -> Result<()> {
     match entry {
         ReviewJournalEntry::Questions { group, basis, summary } => {
-            let parent = basis.heads.first().and_then(|id| states.get(id))
-                .ok_or_else(|| invalid("review question basis refers to an unknown group head"))?;
+            let head = *basis.heads.first().ok_or_else(|| invalid("review question basis is empty"))?;
+            let parent = history.state(group, head)?;
             if !event.parents.is_empty() || basis.heads.len() != 1
                 || parent.head.revision.group_id != *group || parent.head.revision.retired
                 || basis.group_revision != parent.head.revision_id
@@ -96,16 +99,35 @@ pub(in crate::correspondence) fn validate_journal(
             {
                 return Err(invalid("invalid question journal root"));
             }
-            validate_shared(store, inventory, &basis.context, &super::super::target(group)?)?;
-            validate_summary(&parent.head.revision, basis, summary)
+            validate_shared(store, &history.inventory, &basis.context, &super::super::target(group)?)?;
+            validate_summary(&parent.head.revision, basis, summary)?;
+            let cited: BTreeSet<_> = summary.obligations.values()
+                .flat_map(|item| item.evidence.iter().map(|quote| quote.snapshot)).collect();
+            let mut witnesses = Vec::new();
+            for &id in &event.bodies {
+                let body = read_typed_body(store, &history.inventory, id)?;
+                if body.kind != BodyKind::Snapshot {
+                    continue;
+                }
+                if !cited.contains(&id) {
+                    return Err(invalid("review journal contains an uncited snapshot"));
+                }
+                let snapshot: StatementSnapshot = schema::decode(&body, |id| read_blob(store, id))?;
+                let source = basis.source_bases.get(&snapshot.unit.artifact)
+                    .ok_or_else(|| invalid("review snapshot has no source basis"))?;
+                snapshot.validate(source, &read_blob(store, snapshot.source)?.0)?;
+                witnesses.push(snapshot);
+            }
+            validate_quotations(store, witnesses.iter(), history.previous_confirmation(head), summary)
         }
         ReviewJournalEntry::Restart { group, basis_digest, decision } => {
             let Some(ReviewJournalEntry::Questions { group: original, summary, .. }) =
-                event.parents.first().and_then(|id| entries.get(id))
+                event.parents.first().and_then(|id| history.reviews.get(id))
             else {
                 return Err(invalid("review restart must follow a question receipt"));
             };
-            if event.parents.len() != 1 || original != group || *basis_digest != summary.basis_digest
+            if event.parents.len() != 1 || event.bodies.len() != 1
+                || original != group || *basis_digest != summary.basis_digest
                 || event.target != journal_target(group, *basis_digest)
                 || decision.canonical() != *decision
                 || validate_answers(&summary.questions(group)?, &decision.author, &decision.answers)?.is_none()
@@ -132,7 +154,7 @@ pub(in crate::correspondence) fn validate_confirmation_review(
             if summary.verdict != Verdict::Match {
                 return Err(invalid("model confirmation requires all obligations to match"));
             }
-            validate_quotations(store, snapshots, previous, summary)
+            validate_quotations(store, snapshots.values(), previous, summary)
         }
         ReviewEvidence::Author { questions, decision } => {
             let Some(ReviewJournalEntry::Questions { group: original, basis, summary }) = entries.get(questions)
@@ -145,9 +167,17 @@ pub(in crate::correspondence) fn validate_confirmation_review(
             {
                 return Err(invalid("invalid author confirmation"));
             }
-            validate_quotations(store, snapshots, previous, summary)
+            validate_quotations(store, snapshots.values(), previous, summary)
         }
     }
+}
+
+fn read_typed_body(store: &Store, inventory: &Inventory, id: ObjectId) -> Result<crate::Body> {
+    let Record::Body(body) = store.read(id)? else { return Err(invalid("missing review journal body")); };
+    if !inventory.is_schema(id) {
+        return Err(invalid("expected a typed review journal body"));
+    }
+    Ok(body)
 }
 
 fn validate_summary(group: &GroupRevision, basis: &ReviewBasis, summary: &ReviewSummary) -> Result<()> {
@@ -172,12 +202,12 @@ fn validate_summary(group: &GroupRevision, basis: &ReviewBasis, summary: &Review
     Ok(())
 }
 
-fn validate_quotations(
-    store: &Store, snapshots: &BTreeMap<UnitKey, StatementSnapshot>, previous: Option<&State>,
+fn validate_quotations<'a>(
+    store: &Store, snapshots: impl Iterator<Item = &'a StatementSnapshot>, previous: Option<&'a State>,
     summary: &ReviewSummary,
 ) -> Result<()> {
     let mut by_id = BTreeMap::new();
-    for snapshot in snapshots.values().chain(previous.into_iter().flat_map(|state| state.snapshots.values())) {
+    for snapshot in snapshots.chain(previous.into_iter().flat_map(|state| state.snapshots.values())) {
         by_id.insert(schema::encode(snapshot)?.0, snapshot);
     }
     for quote in summary.obligations.values().flat_map(|result| &result.evidence) {

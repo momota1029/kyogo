@@ -72,7 +72,7 @@ impl<'a> Correspondence<'a> {
         Ok(History::read(self.store)?.inventory.heads(&target(group)?))
     }
 
-    /// Reads a snapshot from a published confirmation, together with its captured raw statement.
+    /// Reads a published confirmation or review snapshot with its captured raw statement.
     pub fn snapshot(&self, id: ObjectId) -> Result<(StatementSnapshot, String)> {
         let history = History::read(self.store)?;
         if !history.inventory.is_schema(id) || !history.inventory.reachable_bodies().contains(&id) {

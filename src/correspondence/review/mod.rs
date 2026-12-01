@@ -90,18 +90,21 @@ impl ReviewSession<'_> {
 
     /// Runs a local adapter only when planning leaves an open comparison.
     /// The response is applied after fresh observation.
-    pub fn run_model(&self, operation: &str, model: &impl ReviewModel) -> std::result::Result<ModelRun, ModelRunError> {
+    pub fn run_model(
+        &self, operation: &str, model: &(impl ReviewModel + ?Sized),
+    ) -> std::result::Result<ModelRun, ModelRunError> {
         validate_id("operation", operation)?;
-        let attribution = ModelAttribution::Adapter { provider: model.provider().into(), model: model.model().into() };
-        attribution.validate()?;
+        let attribution = || ModelAttribution::Adapter { provider: model.provider().into(), model: model.model().into() };
         let history = History::read(self.domain.store)?;
         if let Some(receipt) = history.inventory.operation(operation) {
             return Ok(ModelRun::Applied {
-                application: self.retry_model(&history, operation, receipt, &attribution)?,
+                application: self.retry_model(&history, operation, receipt, &attribution())?,
             });
         }
         let plan = self.plan_current(&history)?;
         let ReviewPlan::Request { request } = plan else { return Ok(ModelRun::Plan { plan }); };
+        let attribution = attribution();
+        attribution.validate()?;
         let response = ReviewResponseV1::from_json(&model.check(&request)?)?;
         Ok(ModelRun::Applied { application: self.apply(operation, &request, &response, attribution)? })
     }
@@ -127,6 +130,16 @@ impl ReviewSession<'_> {
         let current = single_head(self.group, &history.inventory.heads(&group_target))?;
         let expected = single_head(self.group, &request.basis.heads)?;
         let review = ReviewEvidence::Model { summary: summary.clone() };
+        if let Some(id) = history.inventory.operation(operation) {
+            let confirmed = history.states.get(&id).and_then(|state| state.head.confirmation.as_ref())
+                .is_some_and(|confirmation| confirmation.basis == request.basis && confirmation.review.as_ref() == Some(&review));
+            let questioned = matches!(history.reviews.get(&id), Some(ReviewJournalEntry::Questions {
+                group, basis, summary: previous,
+            }) if group == self.group && **basis == request.basis && *previous == summary);
+            if !confirmed && !questioned {
+                return Err(Error::OperationReuse(operation.into()));
+            }
+        }
         let current_confirmation = history.states[&current].head.confirmation.as_ref();
         let existing = current_confirmation.filter(|confirmation| {
             confirmation.basis == request.basis && confirmation.review.as_ref() == Some(&review)
@@ -165,7 +178,18 @@ impl ReviewSession<'_> {
             let entry = ReviewJournalEntry::Questions {
                 group: self.group.into(), basis: Box::new(observed.basis.clone()), summary: summary.clone(),
             };
-            let receipt = self.append(operation, journal, &observed.basis, &BTreeSet::new(), &entry)?;
+            let mut records = Staged::default();
+            records.add(&entry)?;
+            let cited: BTreeSet<_> = summary.obligations.values()
+                .flat_map(|item| item.evidence.iter().map(|quote| quote.snapshot)).collect();
+            for unit in &observed.units {
+                let Observation::Found(found) = &observed.capture.observations[unit] else { unreachable!() };
+                if cited.contains(&crate::schema::encode(&found.snapshot)?.0) {
+                    records.add(&found.snapshot)?;
+                    records.blob(found.snapshot.source, &found.raw);
+                }
+            }
+            let receipt = self.append(operation, journal, &observed.basis, &BTreeSet::new(), records)?;
             self.question_result(receipt, &summary)
         }
     }
@@ -187,6 +211,17 @@ impl ReviewSession<'_> {
         let restart = validate_answers(&summary.questions(group)?, &decision.author, &decision.answers)?.is_some();
         let review = ReviewEvidence::Author { questions, decision: decision.clone() };
         let audit = journal_target(group, summary.basis_digest);
+        if let Some(id) = history.inventory.operation(operation) {
+            let confirmed = history.states.get(&id).and_then(|state| state.head.confirmation.as_ref())
+                .is_some_and(|confirmation| confirmation.review.as_ref() == Some(&review));
+            let restarted = matches!(history.reviews.get(&id), Some(ReviewJournalEntry::Restart {
+                group: previous_group, basis_digest, decision: previous,
+            }) if previous_group == group && basis_digest == &summary.basis_digest && previous == &decision
+                && history.inventory.events()[&id].parents == [questions].into());
+            if !confirmed && !restarted {
+                return Err(Error::OperationReuse(operation.into()));
+            }
+        }
         let journal_heads = history.inventory.heads(&audit);
         let journal_head = one_journal_head(&audit, &journal_heads)?.ok_or_else(|| self.stale())?;
         let current = single_head(group, &history.inventory.heads(&target(group)?))?;
@@ -220,7 +255,9 @@ impl ReviewSession<'_> {
             let entry = ReviewJournalEntry::Restart {
                 group: group.clone(), basis_digest: summary.basis_digest, decision: decision.clone(),
             };
-            let receipt = self.append(operation, audit, &observed.basis, &journal_heads, &entry)?;
+            let mut records = Staged::default();
+            records.add(&entry)?;
+            let receipt = self.append(operation, audit, &observed.basis, &journal_heads, records)?;
             Ok(restart_result(receipt, &decision))
         } else {
             self.confirm(operation, observed, review, audit, journal_heads)
@@ -257,6 +294,9 @@ impl ReviewSession<'_> {
         if state.head.revision.retired {
             return Err(invalid("cannot review a retired group"));
         }
+        if self.context.shared_heads.keys().any(|target| target.starts_with("review/")) {
+            return Err(invalid("review journals cannot be shared review inputs"));
+        }
         validate_shared(self.domain.store, &history.inventory, self.context, &group_target)?;
         if self.context.shared_heads.iter().any(|(target, expected)| {
             history.inventory.heads(target) != *expected
@@ -286,12 +326,10 @@ impl ReviewSession<'_> {
 
     fn append(
         &self, operation: &str, journal: String, basis: &ReviewBasis, parents: &BTreeSet<ObjectId>,
-        entry: &ReviewJournalEntry,
+        records: Staged,
     ) -> Result<ObjectId> {
         let mut guards = basis.context.shared_heads.clone();
         guards.insert(target(self.group)?, basis.heads.clone());
-        let mut records = Staged::default();
-        records.add(entry)?;
         self.domain.publish_target(operation, journal, EventKind::Update, parents, records, guards)
     }
 

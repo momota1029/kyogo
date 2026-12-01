@@ -169,6 +169,7 @@ pub(super) fn validate_response(
         return Err(invalid("review response must cover exactly the requested obligations within the byte limit"));
     }
     let mut obligations = BTreeMap::new();
+    let mut quote_bytes = 0usize;
     for (id, result) in &response.obligations {
         let obligation = &request.obligations[id];
         if result.covered_members != obligation.members {
@@ -186,8 +187,14 @@ pub(super) fn validate_response(
             let (start, end) = citation.relative_byte_range.unwrap_or((0, excerpt.text.len()));
             let text = excerpt.text.get(start..end).filter(|text| !text.is_empty())
                 .ok_or_else(|| invalid(format!("invalid UTF-8 evidence range for obligation {id}")))?;
+            quote_bytes = quote_bytes.saturating_add(text.len());
+            if quote_bytes > MAX_REQUEST_BYTES {
+                return Err(invalid("rendered review evidence exceeds the byte limit"));
+            }
             let mut source = excerpt.source.clone();
-            source.end = source.start + end as u64;
+            source.end = source.start.checked_add(end as u64)
+                .filter(|&offset| offset <= excerpt.source.end)
+                .ok_or_else(|| invalid(format!("evidence exceeds source span for obligation {id}")))?;
             source.start += start as u64;
             evidence.push(Quotation { snapshot: excerpt.snapshot, source, text: text.into() });
         }

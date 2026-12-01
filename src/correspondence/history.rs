@@ -47,8 +47,7 @@ impl History {
         }
         let history = Self { inventory, states, reviews };
         for (&receipt, entry) in &history.reviews {
-            review::validate_journal(store, &history.inventory, &history.inventory.events()[&receipt], entry,
-                &history.states, &history.reviews)?;
+            review::validate_journal(store, &history.inventory.events()[&receipt], entry, &history)?;
         }
         for (&receipt, state) in &history.states {
             validate_lineage(store, &history.inventory.events()[&receipt], state, &history)?;

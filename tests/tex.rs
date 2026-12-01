@@ -555,6 +555,35 @@ fn mechanical_rename_checks_scopes_structure_and_closure_before_publishing() {
 
     put(base, "en/main.tex", &renamed);
     let basis = domain.prepare_tex("bounds", base, &updated, &context).unwrap();
+    use kyogo::correspondence::{ReviewObservation, review::{
+        ModelFailure, ModelRun, ReviewModel, ReviewOptions, ReviewPlan, ReviewRequestV1, TaskPolicy,
+    }};
+    struct UncalledModel;
+    impl ReviewModel for UncalledModel {
+        fn provider(&self) -> &str { "synthetic" }
+        fn model(&self) -> &str { "uncalled" }
+        fn check(&self, _: &ReviewRequestV1) -> Result<Vec<u8>, ModelFailure> {
+            panic!("mechanically resolvable rename must never call the model")
+        }
+    }
+    let options = ReviewOptions {
+        task_policy: TaskPolicy {
+            ruleset: context.ruleset.clone(), prompt_revision: "fixture-1".into(), comparison_language: "en".into(),
+        },
+        permitted_renames: table.to_vec(),
+    };
+    let session = domain.review("bounds", ReviewObservation::Tex { base, input: &updated }, &context, &options);
+    assert_eq!(session.run_model("skip-model", &UncalledModel).unwrap(),
+        ModelRun::Plan { plan: ReviewPlan::MechanicalAvailable { basis: Box::new(basis.clone()) } });
+    put(base, "en/main.tex", &renamed.replace("For each", "For some"));
+    let ReviewPlan::Request { request } = session.prepare().unwrap() else {
+        panic!("the quantifier change requires model review")
+    };
+    assert!(request.symbols.iter().any(|entry| {
+        entry.side == "en" && entry.namespace == RenameNamespace::TexLabel
+            && entry.spelling == "eq:translated-ceiling"
+    }));
+    put(base, "en/main.tex", &renamed);
     let stale = domain.confirm_tex_rename("bounds", "stale", &old_basis, base, &updated, &context, &table).unwrap();
     assert!(matches!(stale, RenameOutcome::NeedsReview { .. }));
     put_json(base, "review.json", &serde_json::json!({ "tex": updated, "context": context }));

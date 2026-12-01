@@ -122,7 +122,7 @@ pub struct ClaimDiff {
 #[serde(deny_unknown_fields)]
 pub struct ScopedSymbolEntry {
     pub side: String,
-    pub namespace: String,
+    pub namespace: super::super::RenameNamespace,
     pub scope: String,
     pub identity: String,
     pub spelling: String,
