@@ -1,5 +1,6 @@
 use std::{fs, path::{Path, PathBuf}, process::Command, sync::Mutex};
 
+use sha2::{Digest, Sha256};
 use kyogo::correspondence::lean::{
     BinderInfo, BuildReceipt, DeclKind, Expr, LeanError, LeanObservation, LeanRegistration, LeanToolchain, Name,
     TrackedDeclaration, build, observe,
@@ -79,7 +80,7 @@ fn unknown_declarations_and_stale_builds_stop_observation() {
         fs::write(&dependency, SOURCES[2].1).unwrap();
         let olean = receipt.library_dir(base).unwrap().join("Synthetic/Dependency.olean");
         let mut bytes = fs::read(&olean).unwrap();
-        bytes.push(0);
+        bytes[0] ^= 1;
         fs::write(&olean, bytes).unwrap();
         assert!(matches!(
             observe(base, &toolchain, &receipt, &known), Err(LeanError::Stale(_))
@@ -108,7 +109,11 @@ fn observes_elaborated_types_locations_and_separate_proof_evidence() {
         for (unit, name) in [("inferred", "Synthetic.inferred"), ("inherited", "Synthetic.inherited")] {
             registration.declarations.push(TrackedDeclaration { unit: unit.into(), name: Name::from_dotted(name) });
         }
-        let source = SOURCES[3].1.replace('\n', "\r\n");
+        let crlf_proof = ":= by\r\n  -- 証明 😀\n  rfl";
+        let source = SOURCES[3].1.replace('\n', "\r\n").replace(
+            "bound = bound := rfl",
+            &format!("bound = bound {crlf_proof}"),
+        );
         let source_file = base.join("Synthetic/Main.lean");
         fs::write(&source_file, &source).unwrap();
         let toolchain_path = toolchain_dir(version).unwrap();
@@ -131,7 +136,13 @@ fn observes_elaborated_types_locations_and_separate_proof_evidence() {
         assert!(slice(&reflexivity.signature).contains("[Inhabited α]"));
         assert_eq!(slice(&reflexivity.proof.as_ref().unwrap().source), ":= rfl");
         assert!(!reflexivity.check.has_sorry);
-        assert_eq!(find("bounds").kind, DeclKind::Lemma);
+        let bounds = find("bounds");
+        assert_eq!(bounds.kind, DeclKind::Lemma);
+        let proof = bounds.proof.as_ref().unwrap();
+        assert_eq!(slice(&proof.source), crlf_proof);
+        assert_eq!(proof.source.start as usize, source.find(crlf_proof).unwrap());
+        assert_eq!(proof.source.file_hash.to_string(), hex::encode(Sha256::digest(source.as_bytes())));
+        assert_eq!(proof.source_hash.to_string(), hex::encode(Sha256::digest(crlf_proof.as_bytes())));
         let value = find("value");
         assert_eq!(value.kind, DeclKind::Def);
         assert!(value.proof.is_none());
@@ -164,7 +175,7 @@ fn observes_elaborated_types_locations_and_separate_proof_evidence() {
 
         let variant = source
             .replace("(x : α) : x = x := rfl", "(y : α) : y = y := rfl")
-            .replace("bound = bound := rfl", "bound = bound := Eq.trans rfl rfl")
+            .replace(crlf_proof, ":= Eq.trans rfl rfl")
             .replace("def value : Nat := bound", "def value (_extra : Nat) : Nat := bound");
         assert_ne!(source, variant);
         fs::write(&source_file, &variant).unwrap();
