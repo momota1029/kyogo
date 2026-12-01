@@ -1,0 +1,63 @@
+{
+  "group_id": "bounds",
+  "retired": false,
+  "sides": {
+    "ja": {
+      "artifact": "paper-ja",
+      "kind": "tex",
+      "language": "ja",
+      "members": {
+        "ja": {
+          "unit": {
+            "artifact": "paper-ja",
+            "unit": "bounds"
+          },
+          "role": "statement",
+          "scope": "claim",
+          "ordinal": null
+        }
+      }
+    },
+    "en": {
+      "artifact": "paper-en",
+      "kind": "tex",
+      "language": "en",
+      "members": {
+        "en": {
+          "unit": {
+            "artifact": "paper-en",
+            "unit": "bounds"
+          },
+          "role": "translation",
+          "scope": "claim",
+          "ordinal": null
+        }
+      }
+    },
+    "formal": {
+      "artifact": "proofs",
+      "kind": "lean",
+      "language": null,
+      "members": {
+        "lower": {
+          "unit": {
+            "artifact": "proofs",
+            "unit": "lower"
+          },
+          "role": "lemma",
+          "scope": "claim",
+          "ordinal": 1
+        },
+        "upper": {
+          "unit": {
+            "artifact": "proofs",
+            "unit": "upper"
+          },
+          "role": "lemma",
+          "scope": "claim",
+          "ordinal": 2
+        }
+      }
+    }
+  }
+}

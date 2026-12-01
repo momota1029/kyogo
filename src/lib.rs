@@ -1,5 +1,7 @@
 //! Experimental append-only storage for collation records.
 
+pub mod correspondence;
+
 mod format;
 mod layout;
 mod record;
@@ -57,6 +59,21 @@ pub enum Error {
     UnreferencedBlob(ObjectId),
     #[error("operation ID already used by a different event: {0}")]
     OperationReuse(String),
+    #[error("group {0} has no published revision")]
+    GroupNotFound(String),
+    #[error("group {group} has concurrent heads: {heads:?}")]
+    GroupConflict {
+        group: String,
+        heads: std::collections::BTreeSet<ObjectId>,
+    },
+    #[error("captured observation or review inputs changed for group {0}")]
+    StaleBasis(String),
+    #[error("cannot confirm group {group}: statement or dependency {artifact}/{unit} is unavailable")]
+    IncompleteObservation {
+        group: String,
+        artifact: String,
+        unit: String,
+    },
     #[error("stale parents for {target}: expected {expected:?}, found {actual:?}")]
     StaleParents {
         target: String,

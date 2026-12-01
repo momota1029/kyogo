@@ -1,0 +1,256 @@
+//! Symmetric correspondence groups, observed by synthetic adapters.
+
+mod history;
+mod model;
+mod status;
+mod synthetic;
+
+pub use history::GroupHead;
+pub use model::{
+    AdapterProfile, ArtifactKind, Confirmation, Evidence, GroupRevision, Member, ProofCheck,
+    Resolution, ReviewBasis, ReviewContext, Side, SourceBasis, SourceSpan, StatementSnapshot,
+    UnitKey,
+};
+pub use status::{GroupStatus, HeadComparison, HeadDiff, StatusKind};
+pub use synthetic::{SyntheticArtifact, SyntheticInput, SyntheticObservation, SyntheticStatement, UnknownReason};
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{Blob, Body, CommitBatch, Error, Event, EventKind, ObjectId, Record, Result, Store};
+use crate::schema::{self, Payload, invalid};
+use history::{History, State, read_blob, validate_shared};
+use model::validate_id;
+use synthetic::{Capture, Observation};
+
+/// Logical read and write operations for one store.
+pub struct Correspondence<'a> {
+    store: &'a Store,
+}
+
+impl<'a> Correspondence<'a> {
+    pub fn new(store: &'a Store) -> Self {
+        Self { store }
+    }
+
+    /// Verifies the domain history and returns every published group event by receipt.
+    pub fn replay(&self) -> Result<BTreeMap<ObjectId, GroupHead>> {
+        Ok(History::read(self.store)?.states.into_iter().map(|(id, state)| (id, state.head)).collect())
+    }
+
+    /// Lists current heads, including all tips from a merged store.
+    pub fn heads(&self, group: &str) -> Result<BTreeSet<ObjectId>> {
+        Ok(History::read(self.store)?.inventory.heads(&target(group)?))
+    }
+
+    /// Reads a snapshot from a published confirmation, together with its captured raw statement.
+    pub fn snapshot(&self, id: ObjectId) -> Result<(StatementSnapshot, String)> {
+        let history = History::read(self.store)?;
+        if !history.inventory.is_schema(id) || !history.inventory.reachable_bodies().contains(&id) {
+            return Err(Error::MissingObject(id));
+        }
+        let Record::Body(body) = self.store.read(id)? else {
+            return Err(invalid(format!("expected a snapshot body at {id}")));
+        };
+        let snapshot: StatementSnapshot = schema::decode(&body, |id| read_blob(self.store, id))?;
+        let raw = read_blob(self.store, snapshot.source)?.0;
+        Ok((snapshot, raw))
+    }
+
+    /// Creates or revises one group against an empty or single expected head.
+    pub fn revise(
+        &self,
+        operation: &str,
+        parents: &BTreeSet<ObjectId>,
+        revision: &GroupRevision,
+    ) -> Result<ObjectId> {
+        revision.validate()?;
+        if parents.len() > 1 {
+            return Err(group_conflict(&revision.group_id, parents.clone()));
+        }
+        History::read(self.store)?;
+        let mut records = Staged::default();
+        records.add(revision)?;
+        self.publish(operation, &revision.group_id, EventKind::Update, parents, records, BTreeMap::new())
+    }
+
+    /// Derives a status and difference for every head using a caller-supplied observation.
+    pub fn status(&self, group: &str, input: &SyntheticInput, context: &ReviewContext) -> Result<GroupStatus> {
+        context.validate()?;
+        let target = target(group)?;
+        let history = History::read(self.store)?;
+        let mut heads = BTreeMap::new();
+        let receipts = history.inventory.heads(&target);
+        for receipt in receipts {
+            let state = &history.states[&receipt];
+            let diff = status::diff(state, input, context)?;
+            heads.insert(receipt, HeadComparison { head: state.head.clone(), diff });
+        }
+        let kind = match heads.len() {
+            0 => return Err(Error::GroupNotFound(group.into())),
+            1 => heads.values().next().unwrap().diff.kind,
+            _ => StatusKind::Conflict,
+        };
+        Ok(GroupStatus { kind, heads })
+    }
+
+    /// Captures the current group tip and exact synthetic input without publishing objects.
+    pub fn prepare(&self, group: &str, input: &SyntheticInput, context: &ReviewContext) -> Result<ReviewBasis> {
+        let target = target(group)?;
+        let history = History::read(self.store)?;
+        let heads = history.inventory.heads(&target);
+        let receipt = single_head(group, &heads)?;
+        let state = &history.states[&receipt];
+        validate_shared(self.store, &history.inventory, context, &target)?;
+        for (target, expected) in &context.shared_heads {
+            let actual = history.inventory.heads(target);
+            if actual != *expected {
+                return Err(Error::StaleParents { target: target.clone(), expected: expected.clone(), actual });
+            }
+        }
+        let capture = Capture::new(&state.head.revision, input)?;
+        Ok(basis(state, heads, context, &capture))
+    }
+
+    /// Confirms every member and dependency against the captured basis and its guarded head sets.
+    /// Supply a fresh read of the synthetic inputs and current rule/table context.
+    pub fn confirm(
+        &self,
+        group: &str,
+        operation: &str,
+        expected: &ReviewBasis,
+        input: &SyntheticInput,
+        context: &ReviewContext,
+        evidence: &Evidence,
+    ) -> Result<ObjectId> {
+        let target = target(group)?;
+        let history = History::read(self.store)?;
+        let receipt = single_head(group, &expected.heads)?;
+        let state = history.state(group, receipt)?;
+        let revision = &state.head.revision;
+        if revision.retired {
+            return Err(invalid("cannot confirm a retired group"));
+        }
+        evidence.validate()?;
+        validate_shared(self.store, &history.inventory, context, &target)?;
+        let capture = Capture::new(revision, input)?;
+        let basis = basis(state, expected.heads.clone(), context, &capture);
+        if &basis != expected {
+            return Err(Error::StaleBasis(group.into()));
+        }
+        let mut units = BTreeSet::new();
+        for (_, _, member) in revision.members() {
+            units.extend(capture.closure(&member.unit).map_err(|unit| Error::IncompleteObservation {
+                group: group.into(), artifact: unit.artifact, unit: unit.unit,
+            })?);
+        }
+
+        let mut records = Staged::default();
+        records.add(revision)?;
+        let mut ids = BTreeMap::new();
+        let mut snapshots = BTreeMap::<String, BTreeMap<String, ObjectId>>::new();
+        for unit in units {
+            let Observation::Found(found) = &capture.observations[&unit] else { unreachable!() };
+            let id = records.add(&found.snapshot)?;
+            records.blob(found.snapshot.source, &found.raw);
+            snapshots.entry(unit.artifact.clone()).or_default().insert(unit.unit.clone(), id);
+            ids.insert(unit, id);
+        }
+        let members = revision.members().map(|(_, id, member)| (id.clone(), ids[&member.unit])).collect();
+        records.add(&Confirmation { basis, evidence: evidence.clone(), members, snapshots })?;
+        self.publish(
+            operation, group, EventKind::Confirmation, &expected.heads, records,
+            context.shared_heads.clone(),
+        )
+    }
+
+    /// Resolves concurrent heads by selecting one parent's complete group revision.
+    pub fn resolve(
+        &self,
+        group: &str,
+        operation: &str,
+        parents: &BTreeSet<ObjectId>,
+        selected_head: ObjectId,
+    ) -> Result<ObjectId> {
+        target(group)?;
+        if parents.len() < 2 || !parents.contains(&selected_head) {
+            return Err(invalid("resolution requires all concurrent heads and a selected head among them"));
+        }
+        let history = History::read(self.store)?;
+        let selected = history.state(group, selected_head)?;
+        let mut records = Staged::default();
+        records.add(&selected.head.revision)?;
+        records.add(&Resolution { selected_head })?;
+        self.publish(operation, group, EventKind::Resolution, parents, records, BTreeMap::new())
+    }
+
+    fn publish(
+        &self,
+        operation: &str,
+        group: &str,
+        kind: EventKind,
+        parents: &BTreeSet<ObjectId>,
+        staged: Staged,
+        expected_heads: BTreeMap<String, BTreeSet<ObjectId>>,
+    ) -> Result<ObjectId> {
+        validate_id("operation", operation)?;
+        let event = Event {
+            kind,
+            target: target(group)?,
+            operation_id: operation.into(),
+            parents: parents.clone(),
+            bodies: staged.bodies.keys().copied().collect(),
+        };
+        self.store.commit_schema(&event, &CommitBatch {
+            blobs: &staged.blobs.into_values().collect::<Vec<_>>(),
+            bodies: &staged.bodies.into_values().collect::<Vec<_>>(),
+            expected_heads,
+        })
+    }
+}
+
+fn target(group: &str) -> Result<String> {
+    validate_id("group", group)?;
+    Ok(format!("group/{group}"))
+}
+
+fn single_head(group: &str, heads: &BTreeSet<ObjectId>) -> Result<ObjectId> {
+    match heads.len() {
+        0 => Err(Error::GroupNotFound(group.into())),
+        1 => Ok(*heads.first().unwrap()),
+        _ => Err(group_conflict(group, heads.clone())),
+    }
+}
+
+fn group_conflict(group: &str, heads: BTreeSet<ObjectId>) -> Error {
+    Error::GroupConflict { group: group.into(), heads }
+}
+
+fn basis(state: &State, heads: BTreeSet<ObjectId>, context: &ReviewContext, capture: &Capture) -> ReviewBasis {
+    ReviewBasis {
+        heads,
+        group_revision: state.head.revision_id,
+        last_confirmation: state.head.confirmation_id,
+        source_bases: capture.sources.clone(),
+        observation_digest: capture.digest,
+        context: context.clone(),
+    }
+}
+
+#[derive(Default)]
+struct Staged {
+    bodies: BTreeMap<ObjectId, Body>,
+    blobs: BTreeMap<ObjectId, Blob>,
+}
+
+impl Staged {
+    fn add<T: Payload>(&mut self, payload: &T) -> Result<ObjectId> {
+        let (id, body, blob) = schema::encode(payload)?;
+        self.blobs.insert(Record::Blob(blob.clone()).id()?, blob);
+        self.bodies.insert(id, body);
+        Ok(id)
+    }
+
+    fn blob(&mut self, id: ObjectId, blob: &Blob) {
+        self.blobs.entry(id).or_insert_with(|| blob.clone());
+    }
+}

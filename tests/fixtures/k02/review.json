@@ -1,0 +1,154 @@
+{
+  "context": {
+    "ruleset": "fixture-1",
+    "symbol_table_revision": null,
+    "glossary_revision": null,
+    "shared_heads": {}
+  },
+  "input": {
+    "artifacts": {
+      "paper-ja": {
+        "kind": "tex",
+        "profile": {
+          "extractor": "synthetic-1",
+          "normalizer": "claims-1",
+          "configuration": "fixture-1",
+          "toolchain": "fixture-1"
+        },
+        "git": null,
+        "complete": true,
+        "files": {
+          "main.txt": "parts/statement.txt",
+          "parts/statement.txt": "合成原稿\r\nすべての n に対して n ≤ b ならば二つの上界が成り立つ\r\n"
+        },
+        "observations": {
+          "bounds": {
+            "outcome": "found",
+            "locator": "thm:bounds",
+            "path": "parts/statement.txt",
+            "start": 14,
+            "end": 89,
+            "excerpt": "すべての n に対して n ≤ b ならば二つの上界が成り立つ",
+            "normalized": "bounds-and",
+            "references": {},
+            "dependencies": [],
+            "proof_fingerprint": null,
+            "proof_check": null
+          }
+        }
+      },
+      "paper-en": {
+        "kind": "tex",
+        "profile": {
+          "extractor": "synthetic-1",
+          "normalizer": "claims-1",
+          "configuration": "fixture-1",
+          "toolchain": "fixture-1"
+        },
+        "git": null,
+        "complete": true,
+        "files": {
+          "translation/statement.txt": "Synthetic translation\nFor every n, n ≤ b implies both bounds."
+        },
+        "observations": {
+          "bounds": {
+            "outcome": "found",
+            "locator": "thm:upper-bounds",
+            "path": "translation/statement.txt",
+            "start": 22,
+            "end": 63,
+            "excerpt": "For every n, n ≤ b implies both bounds.",
+            "normalized": "bounds-and",
+            "references": {},
+            "dependencies": [],
+            "proof_fingerprint": null,
+            "proof_check": null
+          }
+        }
+      },
+      "proofs": {
+        "kind": "lean",
+        "profile": {
+          "extractor": "synthetic-1",
+          "normalizer": "claims-1",
+          "configuration": "fixture-1",
+          "toolchain": "fixture-1"
+        },
+        "git": null,
+        "complete": true,
+        "files": {
+          "proofs/Bounds.txt": "∀ n b, n ≤ b → n ≤ b + 1\n∀ n b, n ≤ b → n ≤ b + 2\nbound premise\nbound witness"
+        },
+        "observations": {
+          "lower": {
+            "outcome": "found",
+            "locator": "Fixture.lower",
+            "path": "proofs/Bounds.txt",
+            "start": 0,
+            "end": 32,
+            "excerpt": "∀ n b, n ≤ b → n ≤ b + 1",
+            "normalized": "bound-one",
+            "references": {
+              "premise": {
+                "artifact": "proofs",
+                "unit": "aux-a"
+              }
+            },
+            "dependencies": [],
+            "proof_fingerprint": "proof-lower-1",
+            "proof_check": "passed"
+          },
+          "upper": {
+            "outcome": "found",
+            "locator": "Fixture.upper",
+            "path": "proofs/Bounds.txt",
+            "start": 33,
+            "end": 65,
+            "excerpt": "∀ n b, n ≤ b → n ≤ b + 2",
+            "normalized": "bound-two",
+            "references": {},
+            "dependencies": [],
+            "proof_fingerprint": "proof-upper-1",
+            "proof_check": "passed"
+          },
+          "aux-a": {
+            "outcome": "found",
+            "locator": "Fixture.auxA",
+            "path": "proofs/Bounds.txt",
+            "start": 66,
+            "end": 79,
+            "excerpt": "bound premise",
+            "normalized": "premise",
+            "references": {},
+            "dependencies": [
+              {
+                "artifact": "proofs",
+                "unit": "aux-b"
+              }
+            ],
+            "proof_fingerprint": null,
+            "proof_check": null
+          },
+          "aux-b": {
+            "outcome": "found",
+            "locator": "Fixture.auxB",
+            "path": "proofs/Bounds.txt",
+            "start": 80,
+            "end": 93,
+            "excerpt": "bound witness",
+            "normalized": "witness",
+            "references": {},
+            "dependencies": [
+              {
+                "artifact": "proofs",
+                "unit": "aux-a"
+              }
+            ],
+            "proof_fingerprint": null,
+            "proof_check": null
+          }
+        }
+      }
+    }
+  }
+}
