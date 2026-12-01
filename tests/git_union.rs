@@ -70,7 +70,12 @@ fn all_objects(repo: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .objects()
         .iter()
         .map(|&id| {
-            let path = store.object_path(id);
+            let hex = id.to_string();
+            let objects = repo.join(".kyogo/objects");
+            let path = ["v1", "v2", "v3"].into_iter()
+                .map(|version| objects.join(version).join(&hex[..2]).join(format!("{}.kyo", &hex[2..])))
+                .find(|path| path.is_file())
+                .unwrap();
             (
                 path.strip_prefix(repo).unwrap().to_path_buf(),
                 fs::read(&path).unwrap(),
@@ -533,4 +538,176 @@ fn migrated_states_survive_git_merge_rebase_and_a_fresh_checkout() {
     let verification = Command::new(env!("CARGO_BIN_EXE_kyogo"))
         .arg("--root").arg(clone.path()).args(["verify", "--domain"]).output().unwrap();
     assert!(verification.status.success(), "{verification:?}");
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BranchState {
+    objects: BTreeMap<PathBuf, Vec<u8>>,
+    events: BTreeMap<ObjectId, Event>,
+}
+
+impl BranchState {
+    fn include(&mut self, other: &Self) {
+        for (path, bytes) in &other.objects {
+            if let Some(previous) = self.objects.insert(path.clone(), bytes.clone()) {
+                assert_eq!(&previous, bytes, "changed bytes at {}", path.display());
+            }
+        }
+        for (&id, event) in &other.events {
+            if let Some(previous) = self.events.insert(id, event.clone()) {
+                assert_eq!(&previous, event, "changed event at {id}");
+            }
+        }
+    }
+
+    fn record_write(&mut self, repo: &Path, id: ObjectId) {
+        let Record::Event(event) = Store::new(repo).read(id).unwrap() else {
+            panic!("receipt {id} is not an event");
+        };
+        self.include(&Self {
+            objects: all_objects(repo),
+            events: [(id, event)].into(),
+        });
+    }
+
+    fn heads(&self, target: &str) -> BTreeSet<ObjectId> {
+        let mut heads = BTreeSet::new();
+        let mut parents = BTreeSet::new();
+        for (&id, event) in &self.events {
+            if event.target == target {
+                heads.insert(id);
+                parents.extend(event.parents.iter().copied());
+            }
+        }
+        heads.difference(&parents).copied().collect()
+    }
+
+    fn check(&self, repo: &Path) {
+        let store = Store::new(repo);
+        let actual = store.verify().unwrap();
+        assert_eq!(actual.events(), &self.events);
+        assert_eq!(all_objects(repo), self.objects);
+        assert_eq!(actual.heads("raw"), self.heads("raw"));
+        assert_eq!(
+            kyogo::correspondence::Correspondence::new(&store).heads("bounds").unwrap(),
+            self.heads("group/bounds")
+        );
+        assert!(git(repo, &["status", "--porcelain", "--untracked-files=all"]).is_empty());
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Action {
+    Raw(usize),
+    Typed(usize),
+    MergeInto(usize),
+}
+
+fn next_random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn seeded_interleavings_merge_raw_and_typed_history_as_a_byte_exact_union() {
+    use kyogo::correspondence::{Correspondence, GroupRevision};
+
+    const SEEDS: [u64; 8] = [
+        0x0871, 0x1962, 0x2ab3, 0x3bc4, 0x4cd5, 0x5de6, 0x6ef7, 0x7f08,
+    ];
+    let branches = ["left", "right"];
+    for seed in SEEDS {
+        let root = tempfile::tempdir().unwrap();
+        let repos = branches.map(|branch| root.path().join(branch));
+        fs::create_dir(&repos[0]).unwrap();
+        git(&repos[0], &["init", "-q", "-b", branches[0]]);
+        git(&repos[0], &["config", "core.autocrlf", "true"]);
+
+        let mut revision: GroupRevision =
+            serde_json::from_str(include_str!("fixtures/k02/group.json")).unwrap();
+        let base = Correspondence::new(&Store::new(&repos[0]))
+            .revise("seed-group", &BTreeSet::new(), &revision)
+            .unwrap();
+        let mut baseline = BranchState::default();
+        baseline.record_write(&repos[0], base);
+        stage_store(&repos[0]);
+        git(&repos[0], &["commit", "-qm", "baseline"]);
+        git(&repos[0], &["worktree", "add", "-qb", branches[1], repos[1].to_str().unwrap()]);
+        let mut states = [baseline.clone(), baseline];
+
+        // Force divergence on both targets before the first merge. Vary
+        // both the operation order and the merge direction across seeds.
+        let mut random = seed;
+        let first = (next_random(&mut random) % 2) as usize;
+        let mut actions = vec![
+            Action::Raw(first), Action::Typed(1 - first),
+            Action::Typed(first), Action::Raw(1 - first), Action::MergeInto(first),
+        ];
+        actions.extend((0..14).map(|_| {
+            let choice = next_random(&mut random);
+            let branch = (choice & 1) as usize;
+            match (choice >> 1) % 3 {
+                0 => Action::Raw(branch),
+                1 => Action::Typed(branch),
+                _ => Action::MergeInto(branch),
+            }
+        }));
+        actions.extend([Action::MergeInto(1 - first), Action::MergeInto(first)]);
+
+        for (step, action) in actions.into_iter().enumerate() {
+            eprintln!("seed {seed:#06x}, step {step}: {action:?}");
+            let operation = format!("synthetic-{seed:x}-{step}");
+            let branch = match action {
+                Action::MergeInto(branch) => {
+                    let source = states[1 - branch].clone();
+                    states[branch].include(&source);
+                    git(&repos[branch], &["merge", "-q", "--no-edit", branches[1 - branch]]);
+                    if step == 4 {
+                        assert_eq!(states[branch].heads("raw").len(), 2);
+                        assert_eq!(states[branch].heads("group/bounds").len(), 2);
+                    }
+                    states[branch].check(&repos[branch]);
+                    continue;
+                }
+                Action::Raw(branch) | Action::Typed(branch) => branch,
+            };
+            let repo = &repos[branch];
+            let store = Store::new(repo);
+            let state = &mut states[branch];
+            let id = match action {
+                Action::Raw(_) => {
+                    let blob = Blob(format!("shared synthetic text {}\r\nλ\ttext\n", step % 3));
+                    let blob_id = store.put_blob(&blob).unwrap();
+                    let mut evidence = body(BodyKind::Confirmation, &operation);
+                    evidence.blobs.insert(blob_id);
+                    let bodies = [evidence];
+                    let request = event(
+                        &operation, "raw", EventKind::Confirmation, state.heads("raw"), &bodies,
+                    );
+                    let id = store.commit(&request, &bodies).unwrap();
+                    assert_eq!(id, Record::Event(request).id().unwrap());
+                    id
+                }
+                Action::Typed(_) => {
+                    let domain = Correspondence::new(&store);
+                    let parents = state.heads("group/bounds");
+                    if parents.len() > 1 {
+                        let selected = parents.iter().nth(step % parents.len()).copied().unwrap();
+                        domain.resolve("bounds", &operation, &parents, selected).unwrap()
+                    } else {
+                        revision.retired = step % 2 == 0;
+                        domain.revise(&operation, &parents, &revision).unwrap()
+                    }
+                }
+                Action::MergeInto(_) => unreachable!(),
+            };
+            state.record_write(repo, id);
+            stage_store(repo);
+            git(repo, &["commit", "-qm", &operation]);
+            state.check(repo);
+        }
+        assert_eq!(states[0], states[1], "seed {seed:#06x} did not converge");
+    }
 }
