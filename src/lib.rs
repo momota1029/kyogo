@@ -7,7 +7,7 @@ mod store;
 
 pub use format::{FORMAT_VERSION, MAX_RECORD_BYTES};
 pub use record::{Blob, Body, BodyKind, Event, EventKind, ObjectId, Record};
-pub use store::{Inventory, Store, StoreLimits};
+pub use store::{CommitBatch, Inventory, Store, StoreLimits};
 
 use std::{io, path::PathBuf};
 
@@ -48,6 +48,8 @@ pub enum Error {
     AddressConflict(ObjectId),
     #[error("event refers to missing object {0}")]
     MissingObject(ObjectId),
+    #[error("staged blob {0} is not referenced by a staged body")]
+    UnreferencedBlob(ObjectId),
     #[error("operation ID already used by a different event: {0}")]
     OperationReuse(String),
     #[error("stale parents for {target}: expected {expected:?}, found {actual:?}")]

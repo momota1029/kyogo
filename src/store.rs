@@ -166,6 +166,29 @@ impl Inventory {
     }
 }
 
+fn check_heads(inventory: &Inventory, target: &str, expected: &BTreeSet<ObjectId>) -> Result<()> {
+    let actual = inventory.heads(target);
+    if actual != *expected {
+        return Err(Error::StaleParents {
+            target: target.into(),
+            expected: expected.clone(),
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// Objects to publish and additional targets to check against the same store inventory.
+///
+/// The event's target is checked against its own parents. Each entry in
+/// `expected_heads` is a read-only guard, including an empty set for a new target.
+#[derive(Debug, Default)]
+pub struct CommitBatch<'a> {
+    pub blobs: &'a [Blob],
+    pub bodies: &'a [Body],
+    pub expected_heads: BTreeMap<String, BTreeSet<ObjectId>>,
+}
+
 /// Append-only object store in a repository's `.kyogo` directory.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -268,15 +291,21 @@ impl Store {
     }
 
     /// Validates an operation and its expected tips, then publishes its event after all bodies.
-    /// Resending an identical event returns the original address, even if its target advanced.
     pub fn commit(&self, event: &Event, bodies: &[Body]) -> Result<ObjectId> {
-        self.commit_with(event, bodies, |_| {})
+        self.commit_batch(event, &CommitBatch { bodies, ..CommitBatch::default() })
+    }
+
+    /// Checks all target heads and the combined capacity under one lock, then publishes
+    /// the blobs, bodies, and one event in that order. An identical retry returns
+    /// its original receipt even if the guarded targets have since advanced.
+    pub fn commit_batch(&self, event: &Event, batch: &CommitBatch<'_>) -> Result<ObjectId> {
+        self.commit_with(event, batch, |_| {})
     }
 
     fn commit_with(
         &self,
         event: &Event,
-        bodies: &[Body],
+        batch: &CommitBatch<'_>,
         after_publish: impl Fn(Publication),
     ) -> Result<ObjectId> {
         let _lock = self.exclusive_lock()?;
@@ -287,50 +316,60 @@ impl Store {
             Some(_) => return Err(Error::OperationReuse(event.operation_id.clone())),
             None => None,
         };
-        let retry = prior.is_some();
-        if !retry {
-            let actual = inventory.heads(&event.target);
-            if event.parents != actual {
-                return Err(Error::StaleParents {
-                    target: event.target.clone(),
-                    expected: event.parents.clone(),
-                    actual,
-                });
+        if prior.is_none() {
+            check_heads(&inventory, &event.target, &event.parents)?;
+            for (target, expected) in &batch.expected_heads {
+                check_heads(&inventory, target, expected)?;
             }
         }
 
-        let mut staged = BTreeMap::new();
-        let mut added_count = usize::from(!retry);
-        let mut added_bytes = (encoded.bytes.len() * added_count) as u64;
-        if !retry {
-            inventory.check_capacity("write", self.write_limits, added_count, added_bytes)?;
+        let mut blobs = BTreeMap::new();
+        for blob in batch.blobs {
+            let encoded = format::encode(&Record::Blob(blob.clone()))?;
+            blobs.insert(encoded.id, encoded);
         }
-        for body in bodies {
+        let mut referenced_blobs = BTreeSet::new();
+        let mut bodies = BTreeMap::new();
+        for body in batch.bodies {
             for &id in &body.blobs {
-                inventory.require_blob(id)?;
+                if !blobs.contains_key(&id) {
+                    inventory.require_blob(id)?;
+                }
+                referenced_blobs.insert(id);
             }
-            let body = format::encode(&Record::Body(body.clone()))?;
-            if !event.bodies.contains(&body.id) {
+            let encoded = format::encode(&Record::Body(body.clone()))?;
+            if !event.bodies.contains(&encoded.id) {
                 return Err(Error::invalid(format!(
                     "operation does not reference body {}",
-                    body.id
+                    encoded.id
                 )));
             }
-            if !inventory.objects.contains(&body.id) && !staged.contains_key(&body.id) {
-                added_count += 1;
-                added_bytes += body.bytes.len() as u64;
-                inventory.check_capacity("write", self.write_limits, added_count, added_bytes)?;
+            bodies.insert(encoded.id, encoded);
+        }
+        for &id in blobs.keys() {
+            if !referenced_blobs.contains(&id) {
+                return Err(Error::UnreferencedBlob(id));
             }
-            staged.insert(body.id, body);
         }
         for &body in &event.bodies {
-            if !staged.contains_key(&body) {
+            if !bodies.contains_key(&body) {
                 inventory.require_body(body)?;
             }
         }
+        if prior.is_none() {
+            let mut count = 1;
+            let mut bytes = encoded.bytes.len() as u64;
+            for object in blobs.values().chain(bodies.values()) {
+                if !inventory.objects.contains(&object.id) {
+                    count += 1;
+                    bytes += object.bytes.len() as u64;
+                }
+            }
+            inventory.check_capacity("write", self.write_limits, count, bytes)?;
+        }
 
-        for body in staged.values() {
-            self.publish(body)?;
+        for object in blobs.values().chain(bodies.values()) {
+            self.publish(object)?;
         }
         after_publish(Publication::Bodies);
         // A receipt from another generation already exists at its original address.
@@ -566,7 +605,7 @@ mod tests {
         };
         let (body, event) = request();
         Store::new(path)
-            .commit_with(&event, &[body], |point| {
+            .commit_with(&event, &CommitBatch { bodies: &[body], ..CommitBatch::default() }, |point| {
                 if point == stop_at {
                     exit(71);
                 }
