@@ -287,7 +287,26 @@ pub struct Evidence {
     pub note: String,
 }
 
+/// The origin of a confirmation. Older free-form methods remain readable.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationOrigin {
+    Human,
+    Model,
+    Mechanical,
+    Other,
+}
+
 impl Evidence {
+    pub fn origin(&self) -> ConfirmationOrigin {
+        match self.method.as_str() {
+            "human" | "manual" => ConfirmationOrigin::Human,
+            "model" => ConfirmationOrigin::Model,
+            "mechanical" => ConfirmationOrigin::Mechanical,
+            _ => ConfirmationOrigin::Other,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.method.is_empty() || self.actor.is_empty() || self.note.is_empty() {
             return Err(invalid("confirmation requires a method, actor, and evidence"));

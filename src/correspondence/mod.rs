@@ -10,7 +10,7 @@ pub mod tex;
 
 pub use history::GroupHead;
 pub use model::{
-    AdapterProfile, ArtifactKind, Confirmation, Evidence, GroupRevision, Member, ProofCheck,
+    AdapterProfile, ArtifactKind, Confirmation, ConfirmationOrigin, Evidence, GroupRevision, Member, ProofCheck,
     Resolution, ReviewBasis, ReviewContext, Side, SourceBasis, SourceSpan, StatementSnapshot,
     UnitKey,
 };
