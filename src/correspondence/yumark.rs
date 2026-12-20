@@ -10,6 +10,9 @@ use super::model::{validate_id, validate_path};
 use crate::{Error, Result, schema::invalid};
 
 mod changes;
+mod math;
+
+pub use math::Recheck;
 
 /// The subset of the editor's versioned map used for collation.
 #[derive(Deserialize)]
@@ -23,6 +26,8 @@ pub struct Map {
     draft: Draft,
     section: Section,
     items: Vec<Item>,
+    #[serde(default, deserialize_with = "math::read_index")]
+    math: Option<math::Index>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -107,6 +112,8 @@ pub struct Report<'a> {
     pub review: &'static str,
     pub candidates: Vec<Candidate<'a>>,
     pub changes: Vec<Change<'a>>,
+    /// Formulas touched directly or via a migrated macro.
+    pub recheck: Vec<Recheck<'a>>,
 }
 
 /// Require the first draft exactly, before inspecting the conversion.
@@ -132,6 +139,11 @@ pub fn diff<'a>(tex: &str, edited: &'a str, map: &'a Map) -> Result<Report<'a>> 
             draft_units: BTreeSet::new(),
         })
         .collect();
+    let delta = changes::between(original, edited, &map.items);
+    let recheck = map
+        .math
+        .as_ref()
+        .map_or_else(Vec::new, |m| m.recheck(edited, &delta));
     Ok(Report {
         origin: &map.origin,
         section: &map.section,
@@ -140,7 +152,8 @@ pub fn diff<'a>(tex: &str, edited: &'a str, map: &'a Map) -> Result<Report<'a>> 
         current_revision: revision(edited),
         review: "pending",
         candidates,
-        changes: changes::between(original, edited, &map.items),
+        changes: delta.changes,
+        recheck,
     })
 }
 
@@ -212,6 +225,9 @@ impl Map {
         }
         if start != self.section.end {
             return Err(invalid("incomplete TeX section coverage"));
+        }
+        if let Some(math) = &self.math {
+            math.validate(tex, yu, &self.items)?;
         }
         Ok(())
     }

@@ -2,6 +2,7 @@
 //! unchanged lines as anchors; never infer an identity from similar text.
 use super::{Change, Item};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 fn lines(text: &str) -> BTreeMap<&str, Option<usize>> {
     let mut result = BTreeMap::new();
@@ -16,20 +17,41 @@ fn lines(text: &str) -> BTreeMap<&str, Option<usize>> {
     result
 }
 
-pub(super) fn between<'a>(a: &'a str, b: &'a str, items: &[Item]) -> Vec<Change<'a>> {
+#[derive(Default)]
+pub(super) struct Delta<'a> {
+    pub changes: Vec<Change<'a>>,
+    pub moved: Vec<Range<usize>>,
+}
+
+pub(super) fn between<'a>(a: &'a str, b: &'a str, items: &[Item]) -> Delta<'a> {
     if a == b {
-        return Vec::new();
+        return Delta::default();
     }
     let old = lines(a);
     let new = lines(b);
     let mut changes = Vec::new();
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    let mut moved: Vec<Range<usize>> = Vec::new();
     let (mut left, mut right) = (0, 0);
     let mut start = 0;
     for line in a.split_inclusive('\n') {
         if let Some(&Some(at)) = new.get(line)
-            && at >= right
             && old[line].is_some()
         {
+            // A moved line can itself be an anchor: the textual edit then
+            // describes only its neighbours. Keep an independent record of
+            // inverted line order, including all crossed anchors.
+            if at < right {
+                let first = anchors.partition_point(|&(offset, _)| offset < at);
+                let mut from = anchors[first].1;
+                while moved.last().is_some_and(|r| r.end >= from) {
+                    from = from.min(moved.pop().unwrap().start);
+                }
+                moved.push(from..start + line.len());
+                start += line.len();
+                continue;
+            }
+            anchors.push((at, start));
             append(
                 &mut changes,
                 items,
@@ -44,7 +66,7 @@ pub(super) fn between<'a>(a: &'a str, b: &'a str, items: &[Item]) -> Vec<Change<
         start += line.len();
     }
     append(&mut changes, items, &a[left..], &b[right..], left, right);
-    changes
+    Delta { changes, moved }
 }
 
 fn append<'a>(
