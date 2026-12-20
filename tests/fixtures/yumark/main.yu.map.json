@@ -1,0 +1,71 @@
+{
+  "citation_keys": [],
+  "items": [
+    {
+      "end": 34,
+      "kind": "heading",
+      "label": "sec:pre",
+      "original": "\\section{準備}\n\\label{sec:pre}\n\n",
+      "start": 0,
+      "target": "texref1",
+      "yu_end": 268,
+      "yu_start": 250
+    },
+    {
+      "end": 52,
+      "kind": "paragraph",
+      "original": "First paragraph.\n\n",
+      "start": 34,
+      "yu_end": 286,
+      "yu_start": 268
+    },
+    {
+      "end": 135,
+      "kind": "theorem",
+      "label": "thm:square",
+      "original": "\\begin{theorem}\n\\label{thm:square}\nThe square $x^2$ is nonnegative.\n\\end{theorem}\n\n",
+      "start": 52,
+      "target": "texref3",
+      "yu_end": 342,
+      "yu_start": 286
+    },
+    {
+      "end": 181,
+      "kind": "proof",
+      "original": "\\begin{proof}\nThe claim follows.\n\\end{proof}\n\n",
+      "start": 135,
+      "yu_end": 372,
+      "yu_start": 342
+    },
+    {
+      "end": 224,
+      "kind": "equation",
+      "original": "\\begin{equation}\nx^2 \\geq 0\n\\end{equation}\n",
+      "start": 181,
+      "yu_end": 389,
+      "yu_start": 372
+    }
+  ],
+  "section": {
+    "end": 224,
+    "level": 1,
+    "start": 0,
+    "title": "準備"
+  },
+  "format": "yumark-tex-map",
+  "version": 1,
+  "offsets": "utf8-bytes",
+  "hash": "sha256",
+  "origin": {
+    "path": "source.tex",
+    "revision": "2cb0e8e14dbe41484cfb5be29f13e94231037f6f3fcadcccaccc376a49781ed8",
+    "section_start": 0
+  },
+  "draft": {
+    "path": "main.yu",
+    "revision": "42981d37458da2aae0c7a1cc14750ef74da5477e4e3c326966af56b4008bacb3",
+    "review": "pending",
+    "source": "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::*\nuse std::mark::theorem::*\nuse std::mark::bibliography::*\nuse std::mark::article::*\n\nmy tex_literal(s: str) = (paper {site:\"\",}).render_inline s\nwrite_article manuscript::get()\n\n...\n\n#:texref1 準備\n\nFirst paragraph.\n\n\\theorem:texref3{\nThe square $ x^2 $ is nonnegative.\n}\n\n\\proof{\nThe claim follows.\n}\n\n$$\nx^2 ≥ 0\n$$\n\n"
+  },
+  "spans_revision": "71819a139025b20694959756312d014ea7f63a0602a56a9f61e5180f07cd5ce4"
+}

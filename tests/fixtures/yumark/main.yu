@@ -1,0 +1,28 @@
+use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::*
+use std::mark::theorem::*
+use std::mark::bibliography::*
+use std::mark::article::*
+
+my tex_literal(s: str) = (paper {site:"",}).render_inline s
+write_article manuscript::get()
+
+...
+
+#:texref1 準備
+
+First paragraph.
+
+\theorem:texref3{
+The square $ x^2 $ is nonnegative.
+}
+
+\proof{
+The claim follows.
+}
+
+$$
+x^2 ≥ 0
+$$
+

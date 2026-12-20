@@ -1,0 +1,380 @@
+{
+  "source_map": {
+    "format_version": 2,
+    "snapshot": {
+      "version": "v1",
+      "sources": [
+        {
+          "path": "main.yu",
+          "original_text": "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::*\nuse std::mark::theorem::*\nuse std::mark::bibliography::*\nuse std::mark::article::*\n\nmy tex_literal(s: str) = (paper {site:\"\",}).render_inline s\nwrite_article manuscript::get()\n\n...\n\n#:texref1 準備\n\nFirst paragraph.\n\n\\theorem:texref3{\nThe square $ x^2 $ is nonnegative.\n}\n\n\\proof{\nThe claim follows.\n}\n\n$$\nx^2 ≥ 0\n$$\n\n",
+          "range_index": [
+            {
+              "range": {
+                "start": 250,
+                "end": 266
+              },
+              "ids": [
+                "p-000000000001"
+              ]
+            },
+            {
+              "range": {
+                "start": 268,
+                "end": 284
+              },
+              "ids": [
+                "p-000000000002"
+              ]
+            },
+            {
+              "range": {
+                "start": 286,
+                "end": 340
+              },
+              "ids": [
+                "p-000000000003"
+              ]
+            },
+            {
+              "range": {
+                "start": 342,
+                "end": 370
+              },
+              "ids": [
+                "p-000000000004"
+              ]
+            },
+            {
+              "range": {
+                "start": 372,
+                "end": 387
+              },
+              "ids": [
+                "p-000000000005"
+              ]
+            }
+          ]
+        }
+      ],
+      "traversal": [
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 0,
+            "end": 250
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 250,
+            "end": 266
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 266,
+            "end": 268
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 268,
+            "end": 284
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 284,
+            "end": 286
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 286,
+            "end": 340
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 340,
+            "end": 342
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 342,
+            "end": 370
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 370,
+            "end": 372
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 372,
+            "end": 387
+          }
+        },
+        {
+          "source_path": "main.yu",
+          "range": {
+            "start": 387,
+            "end": 389
+          }
+        }
+      ],
+      "units": [
+        {
+          "kind": "heading",
+          "id": "p-000000000001",
+          "spans": [
+            1
+          ],
+          "content_hash": "sha256:6ccbceca649e4b8baed7e50f377031d4461998e1beff76cd40e97d05108bbb64",
+          "split_parent": null,
+          "heading": {
+            "level": "section",
+            "starred": false,
+            "short_title": null,
+            "title": "準備",
+            "labels": [
+              "texref1"
+            ]
+          }
+        },
+        {
+          "kind": "paragraph",
+          "id": "p-000000000002",
+          "spans": [
+            3
+          ],
+          "content_hash": "sha256:98ea01bc109a52fdf7145c10c648e8b27b8ebc877aaa79405f20b044ecfcacaa",
+          "split_parent": null,
+          "section_path": [
+            "p-000000000001"
+          ]
+        },
+        {
+          "kind": "theorem",
+          "id": "p-000000000003",
+          "spans": [
+            5
+          ],
+          "content_hash": "sha256:c0a998e5b004fa3a4fbc02b780f2d808f39f7dc8f7ced9a8c110b04e227f609c",
+          "split_parent": null,
+          "section_path": [
+            "p-000000000001"
+          ],
+          "annotations": {
+            "tojihimo.tex.theorem_labels": [
+              "texref3"
+            ]
+          }
+        },
+        {
+          "kind": "proof",
+          "id": "p-000000000004",
+          "spans": [
+            7
+          ],
+          "content_hash": "sha256:0913605c1c32e09b7cfb5eb130c1b585108dbe19cedac97b5f4d7e74693f4ee9",
+          "split_parent": null,
+          "proof_of": {
+            "basis": "adjacent",
+            "theorem_id": "p-000000000003"
+          },
+          "section_path": [
+            "p-000000000001"
+          ],
+          "annotations": {
+            "tojihimo.tex.proof_hints": {
+              "adjacent_theorem": 2,
+              "ref_keys": []
+            }
+          }
+        },
+        {
+          "kind": "paragraph",
+          "id": "p-000000000005",
+          "spans": [
+            9
+          ],
+          "content_hash": "sha256:a2b66723bae923d545a8851b0ca22df073d03dc72e19e3e16e0e857ce8f35173",
+          "split_parent": null,
+          "section_path": [
+            "p-000000000001"
+          ],
+          "annotations": {
+            "tojihimo.yumark.display": true
+          }
+        }
+      ],
+      "merge_successors": []
+    },
+    "history": [
+      {
+        "snapshot": {
+          "version": "initial",
+          "sources": [],
+          "traversal": [],
+          "units": [],
+          "merge_successors": []
+        },
+        "procedure": {
+          "format_version": 2,
+          "base_version": "initial",
+          "target_version": "v1",
+          "changes": [
+            {
+              "before": [],
+              "after": [
+                0
+              ],
+              "resolution": {
+                "state": "resolved",
+                "kind": "insert"
+              },
+              "review_status": "pending",
+              "rationale": "No plausible prior correspondence."
+            },
+            {
+              "before": [],
+              "after": [
+                1
+              ],
+              "resolution": {
+                "state": "resolved",
+                "kind": "insert"
+              },
+              "review_status": "pending",
+              "rationale": "No plausible prior correspondence."
+            },
+            {
+              "before": [],
+              "after": [
+                2
+              ],
+              "resolution": {
+                "state": "resolved",
+                "kind": "insert"
+              },
+              "review_status": "pending",
+              "rationale": "No plausible prior correspondence."
+            },
+            {
+              "before": [],
+              "after": [
+                3
+              ],
+              "resolution": {
+                "state": "resolved",
+                "kind": "insert"
+              },
+              "review_status": "pending",
+              "rationale": "No plausible prior correspondence."
+            },
+            {
+              "before": [],
+              "after": [
+                4
+              ],
+              "resolution": {
+                "state": "resolved",
+                "kind": "insert"
+              },
+              "review_status": "pending",
+              "rationale": "No plausible prior correspondence."
+            }
+          ],
+          "tex_scan": {
+            "diagnostics": [],
+            "damaged_regions": []
+          }
+        }
+      }
+    ]
+  },
+  "change_procedure": {
+    "format_version": 2,
+    "base_version": "initial",
+    "target_version": "v1",
+    "changes": [
+      {
+        "before": [],
+        "after": [
+          0
+        ],
+        "resolution": {
+          "state": "resolved",
+          "kind": "insert"
+        },
+        "review_status": "pending",
+        "rationale": "No plausible prior correspondence."
+      },
+      {
+        "before": [],
+        "after": [
+          1
+        ],
+        "resolution": {
+          "state": "resolved",
+          "kind": "insert"
+        },
+        "review_status": "pending",
+        "rationale": "No plausible prior correspondence."
+      },
+      {
+        "before": [],
+        "after": [
+          2
+        ],
+        "resolution": {
+          "state": "resolved",
+          "kind": "insert"
+        },
+        "review_status": "pending",
+        "rationale": "No plausible prior correspondence."
+      },
+      {
+        "before": [],
+        "after": [
+          3
+        ],
+        "resolution": {
+          "state": "resolved",
+          "kind": "insert"
+        },
+        "review_status": "pending",
+        "rationale": "No plausible prior correspondence."
+      },
+      {
+        "before": [],
+        "after": [
+          4
+        ],
+        "resolution": {
+          "state": "resolved",
+          "kind": "insert"
+        },
+        "review_status": "pending",
+        "rationale": "No plausible prior correspondence."
+      }
+    ],
+    "tex_scan": {
+      "diagnostics": [],
+      "damaged_regions": []
+    }
+  }
+}

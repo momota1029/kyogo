@@ -1,1 +1,4 @@
 tests/fixtures/** text eol=lf
+
+# The generated draft ends with a paragraph separator included in its digest.
+tests/fixtures/yumark/main.yu whitespace=-blank-at-eof

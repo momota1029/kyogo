@@ -4,6 +4,7 @@ use kyogo::{Error, MAX_RECORD_BYTES, ObjectId, Store};
 use kyogo::migration::{self, V3State};
 use kyogo::correspondence::{Correspondence, Evidence, GroupRevision, RenameOutcome, RenameReviewReason, ReviewBasis, ReviewContext, ReviewObservation, ReviewSources, ScopedRename, SyntheticInput};
 use kyogo::correspondence::lean::{self, BuildReceipt, LeanError, LeanRegistration, LeanToolchain};
+use kyogo::correspondence::yumark;
 use kyogo::correspondence::tex::{self, TexInput, TexRegistration};
 use kyogo::correspondence::review::{AuthorDecision, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
     ReviewOptions, ReviewPlan, ReviewRequestV1, ReviewResponseV1};
@@ -15,6 +16,8 @@ Usage: kyogo [--root DIR] COMMAND
   status GROUP REVIEW.json
   diff GROUP REVIEW.json
   tex-scan REGISTRATION.json
+  yumark-scan ORIGINAL.tex DRAFT.yu DRAFT.yu.map.json [--units PAIR.json]
+  yumark-diff ORIGINAL.tex EDITED.yu DRAFT.yu.map.json [--units PAIR.json]
   import-tojihimo-v3 ARTIFACT OPERATION MAP.json PATCH.json [HEAD ...]
   read-tojihimo-v3 RECEIPT
   lean-build TOOLCHAIN_DIR
@@ -99,6 +102,25 @@ fn run(args: &[String]) -> Result<(), CliError> {
     let domain = Correspondence::new(&store);
     match args {
         [cmd] if cmd == "--help" || cmd == "-h" => write_line(USAGE),
+        [cmd, tex, yu, map, options @ ..] if cmd == "yumark-scan" || cmd == "yumark-diff" => {
+            let pair = match options {
+                [] => None,
+                [flag, path] if flag == "--units" => Some(load_bounded(path, MAX_RECORD_BYTES)?),
+                _ => return Err(CliError::Usage),
+            };
+            let map = load_bounded(map, MAX_RECORD_BYTES)?;
+            let tex = read_manuscript(tex)?;
+            let yu = read_manuscript(yu)?;
+            let mut report = if cmd == "yumark-scan" {
+                yumark::scan(&tex, &yu, &map)?
+            } else {
+                yumark::diff(&tex, &yu, &map)?
+            };
+            if let Some(pair) = pair {
+                report.attach_units(&pair)?;
+            }
+            output(&report)
+        }
         [cmd, file, operation, expected @ ..] if cmd == "revise" && expected.len() <= 1 => {
             let revision: GroupRevision = load(file)?;
             output(&domain.revise(operation, &heads(expected)?, &revision)?)
@@ -225,6 +247,16 @@ fn run(args: &[String]) -> Result<(), CliError> {
         }
         _ => Err(CliError::Usage),
     }
+}
+
+fn read_manuscript(path: &str) -> Result<String, CliError> {
+    let mut text = String::new();
+    fs::File::open(path).and_then(|file| file.take(MAX_RECORD_BYTES as u64 + 1).read_to_string(&mut text))
+        .map_err(|source| CliError::Read { path: path.into(), source })?;
+    if text.len() > MAX_RECORD_BYTES {
+        return Err(Error::InvalidSchema(format!("{path}: manuscript exceeds {MAX_RECORD_BYTES} bytes")).into());
+    }
+    Ok(text)
 }
 
 fn load<T: DeserializeOwned>(path: &str) -> Result<T, CliError> {

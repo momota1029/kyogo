@@ -9,6 +9,7 @@ pub mod review;
 mod status;
 mod synthetic;
 pub mod tex;
+pub mod yumark;
 
 pub use history::GroupHead;
 pub(crate) use model::validate_id;
