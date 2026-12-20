@@ -14,6 +14,6 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 toml = "0.8.23"
-tojihimo = { git = "https://github.com/momota1029/tojihimo", rev = "569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b" }
+tojihimo = { git = "https://github.com/momota1029/tojihimo", rev = "b53d71b7486a627385079ef34dc06395d452aeb5" }
 
 [workspace]

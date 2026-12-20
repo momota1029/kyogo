@@ -326,7 +326,7 @@ dependencies = [
 [[package]]
 name = "tojihimo"
 version = "0.1.0"
-source = "git+https://github.com/momota1029/tojihimo?rev=569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b#569ba0b8817b47e1bfeb8b39b1afc3b8df0d820b"
+source = "git+https://github.com/momota1029/tojihimo?rev=b53d71b7486a627385079ef34dc06395d452aeb5#b53d71b7486a627385079ef34dc06395d452aeb5"
 dependencies = [
  "getrandom 0.3.4",
  "serde",
