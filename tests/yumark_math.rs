@@ -207,3 +207,123 @@ fn old_maps_still_diff_without_an_index_but_null_is_invalid() {
     assert_eq!(report.changes.len(), 1);
     assert!(report.recheck.is_empty());
 }
+
+// Produced by Yuami 603980c640 with --tex-draft. Fuzukue represents an
+// empty item review as null when it serializes the map.
+const CURRENT_TEX: &str = include_str!("fixtures/yumark-modern/main.tex");
+
+const CURRENT_MAP: &str = include_str!("fixtures/yumark-modern/main.yu.map.json");
+
+fn current_yu() -> String {
+    let value: Value = serde_json::from_str(CURRENT_MAP).unwrap();
+    value["draft"]["source"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn named_declarations_propagate_while_inline_alphabets_stay_local() {
+    let yu = current_yu();
+    let m: Map = serde_json::from_str(CURRENT_MAP).unwrap();
+    let report = yumark::scan(CURRENT_TEX, &yu, &m).unwrap();
+    assert!(report.candidates.iter().all(|c| c.item.warnings.is_empty()));
+    assert!(report.changes.is_empty() && report.recheck.is_empty());
+    let changed = yu.replace("bb(Q)", "bb(Z)");
+    let report = yumark::diff(CURRENT_TEX, &changed, &m).unwrap();
+    assert_eq!(
+        report.recheck.iter().map(|f| f.formula).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    for f in &report.recheck {
+        assert_eq!(f.definitions.iter().copied().collect::<Vec<_>>(), ["V"]);
+        assert!(!f.direct && !f.uncertain);
+    }
+    let inline = yu.replace("bb(R)", "bb(C)");
+    let change = yumark::diff(CURRENT_TEX, &inline, &m).unwrap().recheck;
+    assert_eq!(change.len(), 1);
+    assert!(change[0].direct && change[0].definitions.is_empty());
+    assert_eq!(change[0].formula, 0);
+    let shadow = format!("my V = '$x$\n{yu}");
+    let shadowed = yumark::diff(CURRENT_TEX, &shadow, &m).unwrap().recheck;
+    assert!(
+        shadowed
+            .iter()
+            .any(|f| f.formula == 2 && f.uncertain && f.definitions.contains("V"))
+    );
+}
+
+#[test]
+fn reject_lost_dependencies_and_changed_inline_declaration_spans() {
+    let yu = current_yu();
+    for (path, bad) in [
+        ("/definitions/1/uses", json!([])),
+        ("/definitions/2/yu_name", json!("G")),
+        ("/formulas/0/uses", json!([])),
+        ("/formulas/0/uses/0/alphabet", json!([1, 27])),
+        ("/formulas/3/uses/0/native", json!([0, 27])),
+        ("/formulas/3/uses/1/inner", json!([0, 27])),
+        ("/formulas/3/uses/0/yu_start", json!(0)),
+    ] {
+        let mut m: Value = serde_json::from_str(CURRENT_MAP).unwrap();
+        *m["math"].pointer_mut(path).unwrap() = bad;
+        sign(&mut m["math"]);
+        let map: Map = serde_json::from_value(m).unwrap();
+        assert!(yumark::scan(CURRENT_TEX, &yu, &map).is_err(), "{path}");
+    }
+    let mut m: Value = serde_json::from_str(CURRENT_MAP).unwrap();
+    m["items"][0]["review"] = json!("not a list");
+    assert!(serde_json::from_value::<Map>(m).is_err());
+}
+
+#[test]
+fn a_generated_sidecar_may_exceed_a_record_but_keeps_its_own_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("main.tex"), CURRENT_TEX).unwrap();
+    fs::write(dir.join("main.yu"), current_yu()).unwrap();
+    let scan = || {
+        Command::new(env!("CARGO_BIN_EXE_kyogo"))
+            .current_dir(dir)
+            .args(["yumark-scan", "main.tex", "main.yu", "map.json"])
+            .output()
+            .unwrap()
+    };
+    let file = dir.join("map.json");
+    fs::write(
+        &file,
+        format!("{}{CURRENT_MAP}", " ".repeat(kyogo::MAX_RECORD_BYTES)),
+    )
+    .unwrap();
+    let result = scan();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(4 * kyogo::MAX_RECORD_BYTES as u64 + 1)
+        .unwrap();
+    let rejected = scan();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("JSON exceeds"));
+
+    fs::write(file, CURRENT_MAP).unwrap();
+    let units = dir.join("units.json");
+    fs::File::create(units)
+        .unwrap()
+        .set_len(8 * kyogo::MAX_RECORD_BYTES as u64 + 1)
+        .unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_kyogo"))
+        .current_dir(dir)
+        .args([
+            "yumark-scan",
+            "main.tex",
+            "main.yu",
+            "map.json",
+            "--units",
+            "units.json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("JSON exceeds"));
+}

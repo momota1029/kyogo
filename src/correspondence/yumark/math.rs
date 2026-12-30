@@ -1,5 +1,6 @@
 //! Verify the optional index against the two *original* buffers. The index is
 //! a graph of references, never a reason to execute the edited manuscript.
+mod bindings;
 use super::{Item, Result, changes::Delta, invalid, revision};
 use crate::schema::canonical_json;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -35,6 +36,9 @@ struct Formula {
 #[derive(Deserialize)]
 struct Usage {
     name: String,
+    alphabet: Option<[usize; 2]>,
+    native: Option<[usize; 2]>,
+    inner: Option<[usize; 2]>,
     #[serde(flatten)]
     span: Span,
 }
@@ -98,37 +102,66 @@ fn check_uses(
     yu: &str,
     owner: &Span,
     uses: &[Usage],
-    emitted: &BTreeSet<&str>,
+    emitted: &BTreeMap<&str, &Definition>,
+    aliases: &BTreeMap<&str, bindings::Binding>,
 ) -> Result<()> {
-    // Generated names occur as \texmName; or texmName(...). Account for
-    // omitted edges as well as invalid ones. The declaration and operator
-    // captions are not calls.
     let text = &yu[owner.yu_start..owner.yu_end];
-    let mut calls = text.match_indices("texm").filter_map(|(pos, _)| {
-        let tail = text[pos + 4..].trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        (!text[..pos].ends_with(char::is_alphanumeric) && tail.starts_with(['(', ';']))
-            .then_some(owner.yu_start + pos)
+    // Match the actual zero-argument and unary call shapes. Text atoms
+    // inside quotes cannot introduce extra edges.
+    let mut quoted = false;
+    let mut calls = text.char_indices().filter_map(|(pos, c)| {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if quoted || !c.is_ascii_alphabetic() || text[..pos].ends_with(char::is_alphanumeric) {
+            return None;
+        }
+        let word = &text[pos..];
+        let (name, tail) = word.split_at(word.bytes().take_while(u8::is_ascii_alphabetic).count());
+        let call = emitted.get(name).map_or_else(
+            || name.starts_with("texm") && tail.starts_with(['(', ';']),
+            |d| {
+                if d.arity == 0 {
+                    text[..pos].ends_with('\\') && tail.starts_with(';')
+                } else {
+                    tail.starts_with('(')
+                }
+            },
+        );
+        call.then_some(owner.yu_start + pos)
     });
+    let mut direct = bindings::commands(&tex[owner.start..owner.end])
+        .filter(|(_, name)| aliases.contains_key(*name))
+        .map(|(pos, _)| owner.start + pos);
     let mut last = (owner.start, owner.yu_start);
     for u in uses {
         let s = &u.span;
         let (t, y) = s.slices(tex, yu)?;
-        if !emitted.contains(u.name.as_str())
-            || !owner.contains(s)
+        if !owner.contains(s)
             || s.start < last.0
             || s.yu_start < last.1
-            || calls.next() != Some(s.yu_start)
             || t.strip_prefix('\\') != Some(&u.name)
             || tex[s.end..].starts_with(|ch: char| ch.is_ascii_alphabetic())
-            || y.strip_prefix("texm") != Some(&u.name)
-            || yu[..s.yu_start].ends_with(char::is_alphanumeric)
+        {
+            return Err(invalid("invalid math dependency or token"));
+        }
+        if u.inner.is_some() || u.alphabet.is_some() || u.native.is_some() {
+            if direct.next() != Some(s.start)
+                || !aliases
+                    .get(u.name.as_str())
+                    .is_some_and(|a| a.matches(u, y, &yu[s.yu_end..owner.yu_end]))
+            {
+                return Err(invalid("invalid direct math alias"));
+            }
+        } else if calls.next() != Some(s.yu_start)
+            || emitted.get(y).is_none_or(|d| d.name != u.name)
             || yu[s.yu_end..].starts_with(char::is_alphanumeric)
         {
             return Err(invalid("invalid math dependency or token"));
         }
         last = (s.end, s.yu_end);
     }
-    if calls.next().is_some() {
+    if calls.next().is_some() || direct.next().is_some() {
         return Err(invalid("missing math dependency"));
     }
     Ok(())
@@ -138,13 +171,21 @@ impl Index {
     pub(super) fn validate(&self, tex: &str, yu: &str, items: &[Item]) -> Result<()> {
         let mut last = 0;
         let mut source_declarations = Vec::new();
-        let mut emitted = BTreeSet::new();
+        let mut emitted = BTreeMap::new();
+        let mut by_tex = BTreeSet::new();
+        let mut aliases = bindings::bindings(&tex[..items[0].start]);
+        // Maps from older writers emitted a function even for a single letter.
+        for d in &self.definitions {
+            aliases.remove(d.name.as_str());
+        }
         for d in &self.definitions {
             let (t, y) = d.span.slices(tex, yu)?;
             let param = if d.arity == 1 { " arg" } else { "" };
             if d.name.is_empty()
                 || !d.name.bytes().all(|b| b.is_ascii_alphabetic())
-                || d.yu_name.strip_prefix("texm") != Some(&d.name)
+                || !(d.yu_name == d.name
+                    || d.yu_name.strip_suffix("Fn") == Some(&d.name)
+                    || d.yu_name.strip_prefix("texm") == Some(&d.name))
                 || d.arity > 1
                 || d.span.end > items[0].start
                 || d.span.yu_start < last
@@ -155,17 +196,24 @@ impl Index {
                     tail.strip_prefix(&d.name)
                         .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphabetic()))
                 })
-                || !y.starts_with(&format!("my {}{param} = '$", d.yu_name))
-                || !y.ends_with('$')
+                || !y
+                    .strip_prefix(&format!("my {}{param} = ", d.yu_name))
+                    .is_some_and(|body| {
+                        body.starts_with("'$") && body.ends_with('$')
+                            || d.arity == 1
+                                && d.uses.is_empty()
+                                && body.starts_with("highlight {")
+                                && body.ends_with("} arg")
+                    })
             {
                 return Err(invalid("invalid math definition"));
             }
             // Definitions are emitted in topological order. Forward references
             // in the TeX input are harmless, cycles in the draft are not.
-            check_uses(tex, yu, &d.span, &d.uses, &emitted)?;
+            check_uses(tex, yu, &d.span, &d.uses, &emitted, &aliases)?;
             last = d.span.yu_end;
             source_declarations.push((d.span.start, d.span.end));
-            if !emitted.insert(d.name.as_str()) {
+            if !by_tex.insert(d.name.as_str()) || emitted.insert(d.yu_name.as_str(), d).is_some() {
                 return Err(invalid("duplicate math definition"));
             }
         }
@@ -196,7 +244,12 @@ impl Index {
                 "inline" => {
                     (delimited("$", "$") && !t.starts_with("$$")) || delimited(r"\(", r"\)")
                 }
-                "display" => delimited("$$", "$$") || delimited(r"\[", r"\]"),
+                "display" => {
+                    delimited("$$", "$$")
+                        || delimited(r"\[", r"\]")
+                        || delimited(r"\begin{align*}", r"\end{align*}")
+                }
+                "subequations" => delimited(r"\begin{subequations}", r"\end{subequations}"),
                 "equation" => {
                     t.strip_prefix(r"\begin")
                         .is_some_and(|s| s.trim_start().starts_with("{equation}"))
@@ -218,10 +271,11 @@ impl Index {
                 if !y.starts_with(mark)
                     || !y.ends_with(mark)
                     || f.kind == "inline" && y.starts_with("$$")
+                    || f.kind == "subequations" && !y.starts_with("$$::")
                 {
                     return Err(invalid("invalid formula delimiters"));
                 }
-                check_uses(tex, yu, s, &f.uses, &emitted)?;
+                check_uses(tex, yu, s, &f.uses, &emitted, &aliases)?;
             }
         }
         Ok(())
@@ -237,6 +291,10 @@ struct Impact<'a> {
 fn dependencies<'a>(known: &BTreeMap<&str, Impact<'a>>, uses: &[Usage]) -> Impact<'a> {
     let mut impact = Impact::default();
     for u in uses {
+        // An inlined alphabet or native call has no editable definition.
+        if u.alphabet.is_some() || u.native.is_some() || u.inner.is_some() {
+            continue;
+        }
         let parent = &known[u.name.as_str()];
         impact.names.extend(&parent.names);
         impact.uncertain |= parent.uncertain;
@@ -247,7 +305,14 @@ fn dependencies<'a>(known: &BTreeMap<&str, Impact<'a>>, uses: &[Usage]) -> Impac
 impl Span {
     // A change may alter just a suffix of a generated identifier. Inspect the
     // whole adjacent word, including bytes omitted by the textual diff.
-    fn edits(&self, edited: &str, delta: &Delta, uses: &[Usage], definition: bool) -> (bool, bool) {
+    fn edits(
+        &self,
+        edited: &str,
+        delta: &Delta,
+        uses: &[Usage],
+        definition: bool,
+        names: &BTreeSet<&str>,
+    ) -> (bool, bool) {
         let changes = &delta.changes;
         let first = changes.partition_point(|c| c.yu_end <= self.yu_start);
         let mut direct = false;
@@ -273,6 +338,9 @@ impl Span {
             uncertain |= c.yu_start <= self.yu_start
                 || c.yu_end >= self.yu_end
                 || edited[left..right].contains("texm")
+                || edited[left..right]
+                    .split(|c: char| !c.is_ascii_alphabetic())
+                    .any(|word| names.contains(word))
                 || uses
                     .iter()
                     .any(|u| c.yu_start < u.span.yu_end && u.span.yu_start < c.yu_end);
@@ -292,7 +360,7 @@ impl Index {
         let mut words = edited.split_whitespace().peekable();
         while let Some(word) = words.next() {
             if word == "my"
-                && let Some(next) = words.peek().and_then(|s| s.strip_prefix("texm"))
+                && let Some(next) = words.peek()
             {
                 let name = next
                     .split(|c: char| !c.is_ascii_alphabetic())
@@ -301,11 +369,16 @@ impl Index {
                 *declarations.entry(name).or_insert(0usize) += 1;
             }
         }
+        let names = self
+            .definitions
+            .iter()
+            .map(|d| d.yu_name.as_str())
+            .collect();
         let mut known = BTreeMap::new();
         for d in &self.definitions {
             let mut affected = dependencies(&known, &d.uses);
-            let (direct, uncertain) = d.span.edits(edited, delta, &d.uses, true);
-            let ambiguous = declarations.get(d.name.as_str()) != Some(&1);
+            let (direct, uncertain) = d.span.edits(edited, delta, &d.uses, true, &names);
+            let ambiguous = declarations.get(d.yu_name.as_str()) != Some(&1);
             if direct || uncertain || ambiguous {
                 affected.names.insert(d.name.as_str());
                 affected.uncertain |= uncertain || ambiguous;
@@ -315,7 +388,7 @@ impl Index {
         let mut result = Vec::new();
         for (formula, f) in self.formulas.iter().enumerate() {
             let affected = dependencies(&known, &f.uses);
-            let (direct, uncertain) = f.span.edits(edited, delta, &f.uses, false);
+            let (direct, uncertain) = f.span.edits(edited, delta, &f.uses, false, &names);
             if direct || uncertain || !affected.names.is_empty() {
                 result.push(Recheck {
                     formula,

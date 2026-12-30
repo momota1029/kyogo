@@ -1,0 +1,194 @@
+{
+  "citation_keys": [],
+  "draft": {
+    "path": "main.yu",
+    "review": "pending",
+    "revision": "f94b9b3697e7ba8450b74b7a1d578b7cc540efe718f333a1b56bc73b35c92c18",
+    "source": "use std::mark::format::*\nuse std::mark::typeset::*\nuse std::mark::*\nuse std::mark::ams::theorem::*\nuse std::mark::bibliography::*\nuse std::mark::article::*\nuse std::mark::ams::math::{*, inner}\nuse std::mark::print::*\n\nmy V = '$bb(Q)^n$\nmy target = '$\\V;$\nmy GFn arg = '$\\target;_(\\arg;)$\nwrite_article manuscript::get()\n\n...\n\n# 例\n\nFirst $ bb(R) $ then $ \\V; $. Also $ GFn(x) $.\n\n\n\n$$ abs(inner(x,y)) $$\n\n\n\n"
+  },
+  "format": "yumark-tex-map",
+  "hash": "sha256",
+  "items": [
+    {
+      "end": 226,
+      "kind": "heading",
+      "original": "\\section{例}\n",
+      "review": null,
+      "start": 212,
+      "yu_end": 333,
+      "yu_start": 326
+    },
+    {
+      "end": 263,
+      "kind": "paragraph",
+      "original": "First $\\R$ then $\\V$. Also $\\G{x}$.\n\n",
+      "review": null,
+      "start": 226,
+      "yu_end": 381,
+      "yu_start": 333
+    },
+    {
+      "end": 286,
+      "kind": "paragraph",
+      "original": "\\[\n\\abs{\\inn{x}{y}}\n\\]\n",
+      "review": null,
+      "start": 263,
+      "yu_end": 408,
+      "yu_start": 381
+    }
+  ],
+  "math": {
+    "definitions": [
+      {
+        "arity": 0,
+        "end": 57,
+        "name": "V",
+        "start": 28,
+        "uses": [],
+        "yu_end": 235,
+        "yu_name": "V",
+        "yu_start": 218
+      },
+      {
+        "arity": 0,
+        "end": 82,
+        "name": "target",
+        "start": 58,
+        "uses": [
+          {
+            "end": 81,
+            "name": "V",
+            "start": 79,
+            "yu_end": 252,
+            "yu_start": 251
+          }
+        ],
+        "yu_end": 254,
+        "yu_name": "target",
+        "yu_start": 236
+      },
+      {
+        "arity": 1,
+        "end": 152,
+        "name": "G",
+        "start": 120,
+        "uses": [
+          {
+            "end": 146,
+            "name": "target",
+            "start": 139,
+            "yu_end": 277,
+            "yu_start": 271
+          }
+        ],
+        "yu_end": 287,
+        "yu_name": "GFn",
+        "yu_start": 255
+      }
+    ],
+    "formulas": [
+      {
+        "end": 236,
+        "item": 1,
+        "kind": "inline",
+        "start": 232,
+        "uses": [
+          {
+            "alphabet": [
+              0,
+              27
+            ],
+            "end": 235,
+            "name": "R",
+            "start": 233,
+            "yu_end": 346,
+            "yu_start": 341
+          }
+        ],
+        "yu_end": 348,
+        "yu_start": 339
+      },
+      {
+        "end": 246,
+        "item": 1,
+        "kind": "inline",
+        "start": 242,
+        "uses": [
+          {
+            "end": 245,
+            "name": "V",
+            "start": 243,
+            "yu_end": 358,
+            "yu_start": 357
+          }
+        ],
+        "yu_end": 361,
+        "yu_start": 354
+      },
+      {
+        "end": 260,
+        "item": 1,
+        "kind": "inline",
+        "start": 253,
+        "uses": [
+          {
+            "end": 256,
+            "name": "G",
+            "start": 254,
+            "yu_end": 373,
+            "yu_start": 370
+          }
+        ],
+        "yu_end": 378,
+        "yu_start": 368
+      },
+      {
+        "end": 285,
+        "item": 2,
+        "kind": "display",
+        "start": 263,
+        "uses": [
+          {
+            "end": 270,
+            "name": "abs",
+            "native": [
+              83,
+              119
+            ],
+            "start": 266,
+            "yu_end": 389,
+            "yu_start": 386
+          },
+          {
+            "end": 275,
+            "inner": [
+              153,
+              194
+            ],
+            "name": "inn",
+            "start": 271,
+            "yu_end": 395,
+            "yu_start": 390
+          }
+        ],
+        "yu_end": 404,
+        "yu_start": 383
+      }
+    ],
+    "revision": "b3dd4769e0d283cd4c8964d187e1c260ca78c06c9bce29a4feaf0dcaeeb49f65"
+  },
+  "offsets": "utf8-bytes",
+  "origin": {
+    "path": "main.tex",
+    "revision": "8bbb4349e44b9781bc445df2bf5759afc39250dd73c4afc00620fcadd429d0e9",
+    "section_start": 212
+  },
+  "section": {
+    "end": 286,
+    "level": 1,
+    "start": 212,
+    "title": "例"
+  },
+  "spans_revision": "a015fe0fd22e2e0d937286abb0555e1c0a0bcfc226100c8b7e0bf5878a86739d",
+  "version": 1
+}

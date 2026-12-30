@@ -63,6 +63,14 @@ pub struct Tracked {
     pub groups: Vec<String>,
 }
 
+// A pending Fuzukue draft can encode a warning-free item as "review": null.
+// This does not change the required review status on the draft itself.
+fn read_warnings<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    Option::<Vec<String>>::deserialize(d).map(Option::unwrap_or_default)
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Item {
     pub start: usize,
@@ -73,7 +81,11 @@ pub struct Item {
     pub original: String,
     pub label: Option<String>,
     pub target: Option<String>,
-    #[serde(default, rename(deserialize = "review", serialize = "warnings"))]
+    #[serde(
+        default,
+        deserialize_with = "read_warnings",
+        rename(deserialize = "review", serialize = "warnings")
+    )]
     pub warnings: Vec<String>,
     #[serde(default)]
     pub tojihimo: Vec<Tracked>,

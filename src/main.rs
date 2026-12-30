@@ -103,12 +103,18 @@ fn run(args: &[String]) -> Result<(), CliError> {
     match args {
         [cmd] if cmd == "--help" || cmd == "-h" => write_line(USAGE),
         [cmd, tex, yu, map, options @ ..] if cmd == "yumark-scan" || cmd == "yumark-diff" => {
+            // The Tojihimo pair includes the source, cards and the
+            // traversal index. Limit this reader separately from the store.
+            const MAX_YUMARK_UNITS_BYTES: usize = 8 * MAX_RECORD_BYTES;
             let pair = match options {
                 [] => None,
-                [flag, path] if flag == "--units" => Some(load_bounded(path, MAX_RECORD_BYTES)?),
+                [flag, path] if flag == "--units" => Some(load_bounded(path, MAX_YUMARK_UNITS_BYTES)?),
                 _ => return Err(CliError::Usage),
             };
-            let map = load_bounded(map, MAX_RECORD_BYTES)?;
+            // A read-only conversion map contains both manuscripts,
+            // item text and the formula index. It is not a store record.
+            const MAX_YUMARK_MAP_BYTES: usize = 4 * MAX_RECORD_BYTES;
+            let map = load_bounded(map, MAX_YUMARK_MAP_BYTES)?;
             let tex = read_manuscript(tex)?;
             let yu = read_manuscript(yu)?;
             let mut report = if cmd == "yumark-scan" {
